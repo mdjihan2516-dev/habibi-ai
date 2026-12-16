@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Habibi AI</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #0a1a3f; color: #fff; font-family: sans-serif; overflow: hidden; }
+
+  #loader {
+    position: fixed; inset: 0; background: #0a1a3f;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    z-index: 100; transition: opacity .6s;
+  }
+  #loader h1 { font-size: 42px; letter-spacing: 4px; }
+  #loader p { margin-top: 12px; opacity: .7; }
+  #loader.hide { opacity: 0; pointer-events: none; }
+
+  #app { height: 100%; display: flex; flex-direction: column; align-items: center; padding-top: 40px; }
+  #app h1 { font-size: 34px; letter-spacing: 3px; }
+
+  #menuBtn { position: fixed; left: 14px; top: 40px; font-size: 28px; background: none; border: none; color: #fff; cursor: pointer; }
+
+  #avatarWrap { flex: 1; display: flex; align-items: center; justify-content: center; }
+  #avatar {
+    width: 180px; height: 260px; border-radius: 90px 90px 70px 70px;
+    background: radial-gradient(circle at 50% 30%, #fff, #cfd8ff);
+    box-shadow: 0 0 60px 20px rgba(255,255,255,.35);
+    animation: float 3s ease-in-out infinite;
+  }
+  @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
+
+  #micBtn {
+    margin-bottom: 40px; width: 72px; height: 72px; border-radius: 50%;
+    border: none; background: #2f5bff; color: #fff; font-size: 30px; cursor: pointer;
+  }
+
+  #panel {
+    position: fixed; top: 0; left: -85%; width: 85%; height: 100%;
+    background: #0d2257; padding: 20px; transition: left .3s; z-index: 50; overflow-y: auto;
+  }
+  #panel.open { left: 0; }
+  #closeBtn { position: absolute; right: 14px; top: 14px; font-size: 26px; background: none; border: none; color: #fff; }
+  .tabs { display: flex; gap: 8px; margin: 40px 0 16px; }
+  .tabs button { flex: 1; padding: 10px; border: none; border-radius: 8px; background: #17337a; color: #fff; }
+  .tabs button.active { background: #2f5bff; }
+  .page { display: none; }
+  .page.active { display: block; }
+  textarea {
+    width: 100%; height: 120px; border-radius: 5%; border: 1px solid #4a6bd6;
+    background: #0a1a3f; color: #fff; padding: 12px; margin: 8px 0;
+  }
+  .saveBtn { padding: 10px 20px; border: none; border-radius: 8px; background: #2f5bff; color: #fff; }
+  .item { background: #12306f; padding: 10px; border-radius: 8px; margin-top: 8px; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<div id="loader">
+  <h1>HABIBI</h1>
+  <p>Loading...</p>
+</div>
+
+<button id="menuBtn">☰</button>
+
+<div id="app">
+  <h1>HABIBI</h1>
+  <div id="avatarWrap"><div id="avatar"></div></div>
+  <button id="micBtn">🎤</button>
+</div>
+
+<div id="panel">
+  <button id="closeBtn">✕</button>
+  <div class="tabs">
+    <button data-p="dash" class="active">Dashboard</button>
+    <button data-p="sett">Settings</button>
+    <button data-p="code">Code</button>
+  </div>
+
+  <div id="dash" class="page active">
+    <h3>Instructions</h3>
+    <textarea id="instrBox" placeholder="Write instruction..."></textarea>
+    <button class="saveBtn" onclick="saveItem('instr','instrBox')">Save</button>
+    <div id="instrList"></div>
+
+    <h3 style="margin-top:24px">Schedule</h3>
+    <textarea id="schedBox" placeholder="Write schedule..."></textarea>
+    <button class="saveBtn" onclick="saveItem('sched','schedBox')">Save</button>
+    <div id="schedList"></div>
+  </div>
+
+  <div id="sett" class="page">
+    <h3>Personal Storage</h3>
+    <div id="setInstr"></div>
+    <h3 style="margin-top:20px">Schedule Storage</h3>
+    <div id="setSched"></div>
+  </div>
+
+  <div id="code" class="page">
+    <h3>Code</h3>
+    <textarea id="codeBox" placeholder="Paste code here..."></textarea>
+    <button class="saveBtn" onclick="runCode()">Submit</button>
+  </div>
+</div>
+
+<script>
+  setTimeout(() => document.getElementById('loader').classList.add('hide'), 2500);
+
+  const panel = document.getElementById('panel');
+  document.getElementById('menuBtn').onclick = () => panel.classList.add('open');
+  document.getElementById('closeBtn').onclick = () => panel.classList.remove('open');
+
+  document.querySelectorAll('.tabs button').forEach(b => {
+    b.onclick = () => {
+      document.querySelectorAll('.tabs button').forEach(x => x.classList.remove('active'));
+      document.querySelectorAll('.page').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      document.getElementById(b.dataset.p).classList.add('active');
+      render();
+    };
+  });
+
+  function load(k) { try { return JSON.parse(localStorage.getItem(k)) || []; } catch (e) { return []; } }
+  function saveItem(key, boxId) {
+    const box = document.getElementById(boxId);
+    const v = box.value.trim();
+    if (!v) return;
+    const arr = load(key); arr.push(v);
+    localStorage.setItem(key, JSON.stringify(arr));
+    box.value = '';
+    render();
+  }
+  function fill(id, arr) {
+    const el = document.getElementById(id); el.innerHTML = '';
+    arr.forEach(t => { const d = document.createElement('div'); d.className = 'item'; d.textContent = t; el.appendChild(d); });
+  }
+  function render() {
+    fill('instrList', load('instr')); fill('schedList', load('sched'));
+    fill('setInstr', load('instr')); fill('setSched', load('sched'));
+  }
+  render();
+
+  function runCode() {
+    const c = document.getElementById('codeBox').value;
+    try { new Function(c)(); alert('Done'); } catch (e) { alert('Error: ' + e.message); }
+  }
+</script>
+</body>
+</html>
