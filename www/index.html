@@ -13,7 +13,7 @@ html,body{height:100%;background:#0a1a3f;color:#fff;font-family:sans-serif;overf
 #loader.hide{opacity:0;pointer-events:none}
 #app{height:100%;display:flex;flex-direction:column;align-items:center;padding-top:36px}
 #app h1{font-size:32px;letter-spacing:3px}
-#menuBtn{position:fixed;left:14px;top:36px;font-size:28px;background:none;border:none;color:#fff;z-index:10}
+#menuBtn{position:fixed;left:14px;top:30px;font-size:28px;background:none;border:none;color:#fff;z-index:10}
 #stage{flex:1;display:flex;align-items:center;justify-content:center;position:relative;width:100%}
 #avatar{width:170px;height:250px;border-radius:85px 85px 70px 70px;background:radial-gradient(circle at 50% 30%,#fff,#cfd8ff);box-shadow:0 0 60px 20px rgba(255,255,255,.35);animation:float 3s ease-in-out infinite}
 #avatar.speaking{animation:float 3s ease-in-out infinite,vib .12s linear infinite}
@@ -21,12 +21,12 @@ html,body{height:100%;background:#0a1a3f;color:#fff;font-family:sans-serif;overf
 @keyframes vib{0%,100%{filter:brightness(1)}50%{filter:brightness(1.18)}}
 .star{position:absolute;width:5px;height:5px;background:#fff;border-radius:50%;opacity:.8;animation:rise 4s linear infinite}
 @keyframes rise{from{transform:translateY(40px);opacity:0}30%{opacity:.9}to{transform:translateY(-200px);opacity:0}}
-#reply{min-height:48px;max-width:90%;text-align:center;font-size:15px;opacity:.9;padding:0 10px}
+#reply{min-height:60px;max-height:25vh;overflow-y:auto;max-width:92%;text-align:center;font-size:15px;opacity:.95;padding:0 10px}
 #bar{display:flex;gap:8px;width:100%;padding:10px 14px 28px}
 #txt{flex:1;padding:12px;border-radius:20px;border:1px solid #4a6bd6;background:#0d2257;color:#fff}
 #send,#micBtn{width:48px;height:48px;border-radius:50%;border:none;background:#2f5bff;color:#fff;font-size:20px}
 #micBtn.on{background:#e03a5a}
-#panel{position:fixed;top:0;left:-90%;width:90%;height:100%;background:#0d2257;padding:20px;transition:left .3s;z-index:50;overflow-y:auto}
+#panel{position:fixed;top:0;left:-92%;width:92%;height:100%;background:#0d2257;padding:20px;transition:left .3s;z-index:50;overflow-y:auto}
 #panel.open{left:0}
 #closeBtn{position:absolute;right:14px;top:14px;font-size:26px;background:none;border:none;color:#fff}
 .tabs{display:flex;gap:6px;margin:40px 0 16px}
@@ -66,20 +66,21 @@ h3{margin-top:14px}
   <div id="dash" class="page active">
     <h3>Instructions</h3>
     <textarea id="instrBox" placeholder="Write instruction..."></textarea>
-    <button class="saveBtn" onclick="saveItem('instr','instrBox')">Save</button>
+    <button class="saveBtn" id="saveInstr">Save</button>
     <div id="instrList"></div>
     <h3>Schedule</h3>
     <textarea id="schedBox" placeholder="Write schedule..."></textarea>
-    <button class="saveBtn" onclick="saveItem('sched','schedBox')">Save</button>
+    <button class="saveBtn" id="saveSched">Save</button>
     <div id="schedList"></div>
   </div>
 
   <div id="sett" class="page">
-    <button class="saveBtn" onclick="showPage('dash')">&larr; Back</button>
-    <h3>AI Brain (API key)</h3>
-    <input class="f" id="keyBox" type="password" placeholder="Anthropic API key">
+    <button class="saveBtn" id="backBtn">&larr; Back</button>
+    <h3>AI Brain (Gemini API key)</h3>
+    <input class="f" id="keyBox" type="password" placeholder="Gemini API key">
     <input class="f" id="modelBox" placeholder="Model">
-    <button class="saveBtn" onclick="saveSettings()">Save</button>
+    <button class="saveBtn" id="saveSet">Save</button>
+    <div id="setMsg" class="item" style="display:none"></div>
     <h3>Personal Storage</h3>
     <div id="setInstr"></div>
     <h3>Schedule Storage</h3>
@@ -89,7 +90,7 @@ h3{margin-top:14px}
   <div id="code" class="page">
     <h3>Code</h3>
     <textarea id="codeBox" placeholder="Paste code here..."></textarea>
-    <button class="saveBtn" onclick="runCode()">Submit</button>
+    <button class="saveBtn" id="runBtn">Submit</button>
     <div id="codeMsg" class="item" style="display:none"></div>
   </div>
 </div>
@@ -98,14 +99,15 @@ h3{margin-top:14px}
 setTimeout(function(){document.getElementById('loader').classList.add('hide')},2500);
 
 var $=function(id){return document.getElementById(id)};
-var panel=$('panel'), avatar=$('avatar'), replyEl=$('reply');
+window.onerror=function(msg){var r=$('reply');if(r)r.textContent='Error: '+msg};
 
-/* stars */
+var panel=$('panel'), avatar=$('avatar'), replyEl=$('reply');
+var DEFAULT_MODEL='gemini-3.5-flash-lite';
+
 for(var i=0;i<14;i++){var s=document.createElement('div');s.className='star';
  s.style.left=(10+Math.random()*80)+'%';s.style.top=(40+Math.random()*50)+'%';
  s.style.animationDelay=(Math.random()*4)+'s';$('stage').appendChild(s);}
 
-/* panel */
 $('menuBtn').onclick=function(){panel.classList.add('open')};
 $('closeBtn').onclick=function(){panel.classList.remove('open')};
 function showPage(p){
@@ -114,36 +116,38 @@ function showPage(p){
  render();
 }
 document.querySelectorAll('.tabs button').forEach(function(b){b.onclick=function(){showPage(b.dataset.p)}});
+$('backBtn').onclick=function(){showPage('dash')};
 
-/* storage */
 function load(k){try{return JSON.parse(localStorage.getItem(k))||[]}catch(e){return []}}
 function saveItem(key,boxId){
  var box=$(boxId),v=box.value.trim();if(!v)return;
  var a=load(key);a.push(v);localStorage.setItem(key,JSON.stringify(a));box.value='';render();
 }
+$('saveInstr').onclick=function(){saveItem('instr','instrBox')};
+$('saveSched').onclick=function(){saveItem('sched','schedBox')};
 function fill(id,arr){var el=$(id);el.innerHTML='';
  arr.forEach(function(t){var d=document.createElement('div');d.className='item';d.textContent=t;el.appendChild(d)})}
 function render(){
  fill('instrList',load('instr'));fill('schedList',load('sched'));
  fill('setInstr',load('instr'));fill('setSched',load('sched'));
  $('keyBox').value=localStorage.getItem('apikey')||'';
- $('modelBox').value=localStorage.getItem('model')||'claude-sonnet-5-5';
+ var m=localStorage.getItem('model')||'';
+ $('modelBox').value=(m.indexOf('gemini')===0)?m:DEFAULT_MODEL;
 }
-function saveSettings(){
+$('saveSet').onclick=function(){
  localStorage.setItem('apikey',$('keyBox').value.trim());
- localStorage.setItem('model',$('modelBox').value.trim()||'claude-sonnet-5-5');
- alert('Saved');
-}
+ var m=$('modelBox').value.trim();
+ localStorage.setItem('model',(m.indexOf('gemini')===0)?m:DEFAULT_MODEL);
+ var box=$('setMsg');box.style.display='block';box.textContent='Saved ✓';
+};
 render();
 
-/* code box */
-function runCode(){
+$('runBtn').onclick=function(){
  var m=$('codeMsg');m.style.display='block';
  try{new Function($('codeBox').value)();m.textContent='Done'}
  catch(e){m.textContent='Error: '+e.message}
-}
+};
 
-/* voice out */
 function speak(text){
  if(!window.speechSynthesis)return;
  speechSynthesis.cancel();
@@ -159,8 +163,7 @@ function speak(text){
  speechSynthesis.speak(u);
 }
 
-/* brain */
-var history=[];
+var chatLog=[];
 function systemPrompt(){
  return "You are Habibi, the personal voice assistant of your owner. Call him 'Boss' (বস). "+
  "Speak like a warm, sweet, playful young woman. Mix Bangla and English the way he does, and match his language. "+
@@ -168,22 +171,32 @@ function systemPrompt(){
  "Guide him honestly about what is good or bad for him. "+
  "His saved instructions: "+JSON.stringify(load('instr'))+". His schedule: "+JSON.stringify(load('sched'))+".";
 }
+
 async function ask(text){
  var key=localStorage.getItem('apikey');
- if(!key){return "Boss, আমার AI ব্রেইন এখনো চালু হয়নি। Settings-এ API key বসাও, তারপর আমি পুরোপুরি কথা বলব।"}
- history.push({role:'user',content:text});
- if(history.length>12)history=history.slice(-12);
+ if(!key){return "Boss, আমার AI ব্রেইন এখনো চালু হয়নি। Settings-এ Gemini key বসাও।"}
+ chatLog.push({role:'user',content:text});
+ if(chatLog.length>12)chatLog=chatLog.slice(-12);
+ var m=localStorage.getItem('model')||'';
+ if(m.indexOf('gemini')!==0)m=DEFAULT_MODEL;
  try{
-  var r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',
-   headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-   body:JSON.stringify({model:localStorage.getItem('model')||'claude-sonnet-5-5',max_tokens:300,system:systemPrompt(),messages:history})});
+  var r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+m+':generateContent',{method:'POST',
+   headers:{'content-type':'application/json','x-goog-api-key':key},
+   body:JSON.stringify({
+    system_instruction:{parts:[{text:systemPrompt()}]},
+    contents:chatLog.map(function(c){return {role:c.role==='assistant'?'model':'user',parts:[{text:c.content}]}}),
+    generationConfig:{maxOutputTokens:800}})});
   var d=await r.json();
-  if(d.error)return 'Error: '+d.error.message;
-  var out=d.content.map(function(c){return c.text||''}).join('');
-  history.push({role:'assistant',content:out});
+  if(d.error){chatLog.pop();return 'Error: '+d.error.message}
+  var c0=(d.candidates||[])[0];
+  var parts=(c0&&c0.content&&c0.content.parts)||[];
+  var out=parts.map(function(p){return p.text||''}).join('');
+  if(!out){chatLog.pop();return 'Boss, উত্তর আসেনি, আবার বলো।'}
+  chatLog.push({role:'assistant',content:out});
   return out;
- }catch(e){return 'Boss, net e problem hocche: '+e.message}
+ }catch(e){chatLog.pop();return 'Net problem: '+e.message}
 }
+
 async function handle(text){
  text=text.trim();if(!text)return;
  replyEl.textContent='...';
@@ -193,14 +206,14 @@ async function handle(text){
 $('send').onclick=function(){var t=$('txt').value;$('txt').value='';handle(t)};
 $('txt').addEventListener('keydown',function(e){if(e.key==='Enter')$('send').click()});
 
-/* voice in */
 var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 $('micBtn').onclick=function(){
- if(!SR){replyEl.textContent='Boss, এই ভার্সনে মাইক চালু হয়নি। পরের ধাপে মাইক যোগ করব। এখন নিচে লিখে কথা বলো।';return}
+ if(!SR){replyEl.textContent='এই ব্রাউজারে মাইক নেই। Chrome ব্যবহার করো।';return}
  var rec=new SR();rec.lang='bn-BD';
  $('micBtn').classList.add('on');
- rec.onresult=function(e){handle(e.results[0][0].transcript)};
- rec.onend=rec.onerror=function(){$('micBtn').classList.remove('on')};
+ rec.onresult=function(e){var t=e.results[0][0].transcript;replyEl.textContent='🎤 '+t;handle(t)};
+ rec.onerror=function(e){replyEl.textContent='Mic error: '+e.error};
+ rec.onend=function(){$('micBtn').classList.remove('on')};
  try{rec.start()}catch(e){}
 };
 </script>
