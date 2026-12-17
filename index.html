@@ -23,9 +23,10 @@ html,body{height:100%;background:#0a1a3f;color:#fff;font-family:sans-serif;overf
 @keyframes rise{from{transform:translateY(40px);opacity:0}30%{opacity:.9}to{transform:translateY(-200px);opacity:0}}
 #reply{min-height:60px;max-height:25vh;overflow-y:auto;max-width:92%;text-align:center;font-size:15px;opacity:.95;padding:0 10px}
 #bar{display:flex;gap:8px;width:100%;padding:10px 14px 28px}
-#txt{flex:1;padding:12px;border-radius:20px;border:1px solid #4a6bd6;background:#0d2257;color:#fff}
-#send,#micBtn{width:48px;height:48px;border-radius:50%;border:none;background:#2f5bff;color:#fff;font-size:20px}
+#txt{flex:1;min-width:0;padding:12px;border-radius:20px;border:1px solid #4a6bd6;background:#0d2257;color:#fff}
+#send,#micBtn,#listenBtn{width:46px;height:46px;border-radius:50%;border:none;background:#2f5bff;color:#fff;font-size:19px;flex:none}
 #micBtn.on{background:#e03a5a}
+#listenBtn.on{background:#1fae6b;box-shadow:0 0 14px #1fae6b}
 #panel{position:fixed;top:0;left:-92%;width:92%;height:100%;background:#0d2257;padding:20px;transition:left .3s;z-index:50;overflow-y:auto}
 #panel.open{left:0}
 #closeBtn{position:absolute;right:14px;top:14px;font-size:26px;background:none;border:none;color:#fff}
@@ -33,11 +34,16 @@ html,body{height:100%;background:#0a1a3f;color:#fff;font-family:sans-serif;overf
 .tabs button{flex:1;padding:10px 4px;border:none;border-radius:8px;background:#17337a;color:#fff}
 .tabs button.active{background:#2f5bff}
 .page{display:none}.page.active{display:block}
-textarea,input.f{width:100%;border-radius:5%;border:1px solid #4a6bd6;background:#0a1a3f;color:#fff;padding:12px;margin:8px 0}
-textarea{height:110px}
-.saveBtn{padding:10px 20px;border:none;border-radius:8px;background:#2f5bff;color:#fff;margin-bottom:6px}
-.item{background:#12306f;padding:10px;border-radius:8px;margin-top:8px;font-size:14px}
+textarea,.f{width:100%;border-radius:5%;border:1px solid #4a6bd6;background:#0a1a3f;color:#fff;padding:12px;margin:8px 0}
+textarea{height:100px}
+.saveBtn{padding:10px 18px;border:none;border-radius:8px;background:#2f5bff;color:#fff;margin:4px 6px 6px 0}
+.item{background:#12306f;padding:10px;border-radius:8px;margin-top:8px;font-size:14px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.item span{flex:1;word-break:break-word}
+.del{background:none;border:none;color:#ff8a9d;font-size:16px}
 h3{margin-top:14px}
+details{margin-top:10px}
+summary{padding:12px;background:#17337a;border-radius:8px;font-weight:bold}
+details>div,details>input,details>select{margin-top:6px}
 </style>
 </head>
 <body>
@@ -47,11 +53,12 @@ h3{margin-top:14px}
 <div id="app">
   <h1>HABIBI</h1>
   <div id="stage"><div id="avatar"></div></div>
-  <div id="reply">Boss, ami ready.</div>
+  <div id="reply">বস, আমি রেডি।</div>
   <div id="bar">
     <input id="txt" placeholder="Type here...">
     <button id="send">&#10148;</button>
     <button id="micBtn">&#127908;</button>
+    <button id="listenBtn">&#127911;</button>
   </div>
 </div>
 
@@ -70,28 +77,67 @@ h3{margin-top:14px}
     <div id="instrList"></div>
     <h3>Schedule</h3>
     <textarea id="schedBox" placeholder="Write schedule..."></textarea>
+    <input class="f" id="schedAt" type="datetime-local">
     <button class="saveBtn" id="saveSched">Save</button>
     <div id="schedList"></div>
   </div>
 
   <div id="sett" class="page">
     <button class="saveBtn" id="backBtn">&larr; Back</button>
-    <h3>AI Brain (Gemini API key)</h3>
-    <input class="f" id="keyBox" type="password" placeholder="Gemini API key">
-    <input class="f" id="modelBox" placeholder="Model">
-    <button class="saveBtn" id="saveSet">Save</button>
-    <div id="setMsg" class="item" style="display:none"></div>
-    <h3>Personal Storage</h3>
-    <div id="setInstr"></div>
-    <h3>Schedule Storage</h3>
-    <div id="setSched"></div>
+
+    <details open>
+      <summary>AI Brain (Gemini key)</summary>
+      <input class="f" id="keyBox" type="password" placeholder="Gemini API key">
+      <input class="f" id="modelBox" placeholder="Model">
+      <button class="saveBtn" id="saveSet">Save</button>
+      <div id="setMsg" class="item" style="display:none"></div>
+    </details>
+
+    <details>
+      <summary>Voice</summary>
+      <select class="f" id="voiceSel"></select>
+      <div>Pitch</div>
+      <input id="pitchR" type="range" min="0.8" max="1.8" step="0.05" style="width:100%">
+      <div>Speed</div>
+      <input id="rateR" type="range" min="0.6" max="1.4" step="0.05" style="width:100%">
+      <button class="saveBtn" id="testVoice">Test voice</button>
+    </details>
+
+    <details>
+      <summary>Personal Storage</summary>
+      <div id="setInstr"></div>
+    </details>
+
+    <details>
+      <summary>Schedule Storage</summary>
+      <div id="setSched"></div>
+    </details>
+
+    <details>
+      <summary>Contact Storage</summary>
+      <button class="saveBtn" id="impContacts">Import from phone</button>
+      <div id="conMsg" class="item" style="display:none"></div>
+      <div id="setContacts"></div>
+    </details>
+
+    <details>
+      <summary>Data Box (backup)</summary>
+      <button class="saveBtn" id="expBtn">Download backup</button>
+      <input class="f" id="impFile" type="file" accept=".json,application/json">
+      <div id="dataMsg" class="item" style="display:none"></div>
+    </details>
   </div>
 
   <div id="code" class="page">
-    <h3>Code</h3>
+    <h3>Developer</h3>
     <textarea id="codeBox" placeholder="Paste code here..."></textarea>
-    <button class="saveBtn" id="runBtn">Submit</button>
+    <input class="f" id="plugName" placeholder="Plugin name (optional)">
+    <button class="saveBtn" id="runBtn">Run once</button>
+    <button class="saveBtn" id="plugBtn">Save &amp; run always</button>
+    <button class="saveBtn" id="updBtn">Update app</button>
     <div id="codeMsg" class="item" style="display:none"></div>
+    <h3>Saved plugins</h3>
+    <div id="plugList"></div>
   </div>
 </div>
 
@@ -103,6 +149,7 @@ window.onerror=function(msg){var r=$('reply');if(r)r.textContent='Error: '+msg};
 
 var panel=$('panel'), avatar=$('avatar'), replyEl=$('reply');
 var DEFAULT_MODEL='gemini-3.5-flash-lite';
+var muteUntil=0;
 
 for(var i=0;i<14;i++){var s=document.createElement('div');s.className='star';
  s.style.left=(10+Math.random()*80)+'%';s.style.top=(40+Math.random()*50)+'%';
@@ -118,63 +165,109 @@ function showPage(p){
 document.querySelectorAll('.tabs button').forEach(function(b){b.onclick=function(){showPage(b.dataset.p)}});
 $('backBtn').onclick=function(){showPage('dash')};
 
-function load(k){try{return JSON.parse(localStorage.getItem(k))||[]}catch(e){return []}}
-function saveItem(key,boxId){
- var box=$(boxId),v=box.value.trim();if(!v)return;
- var a=load(key);a.push(v);localStorage.setItem(key,JSON.stringify(a));box.value='';render();
+/* ---------- storage ---------- */
+function load(k){try{var v=JSON.parse(localStorage.getItem(k));return Array.isArray(v)?v:[]}catch(e){return []}}
+function store(k,a){localStorage.setItem(k,JSON.stringify(a))}
+function itemText(key,t){
+ if(typeof t==='string')return t;
+ if(key==='sched')return t.t+(t.at?' ⏰ '+new Date(t.at).toLocaleString():'')+(t.at&&t.done?' ✓':'');
+ if(key==='contacts')return t.n+' — '+t.tel;
+ if(key==='plugins')return t.name;
+ return String(t);
 }
-$('saveInstr').onclick=function(){saveItem('instr','instrBox')};
-$('saveSched').onclick=function(){saveItem('sched','schedBox')};
-function fill(id,arr){var el=$(id);el.innerHTML='';
- arr.forEach(function(t){var d=document.createElement('div');d.className='item';d.textContent=t;el.appendChild(d)})}
+function fill(id,key){
+ var el=$(id);el.innerHTML='';var arr=load(key);
+ if(!arr.length){el.textContent='(empty)';return}
+ arr.forEach(function(t,i){
+  var d=document.createElement('div');d.className='item';
+  var sp=document.createElement('span');sp.textContent=itemText(key,t);
+  var x=document.createElement('button');x.className='del';x.textContent='✕';
+  x.onclick=function(){var a=load(key);a.splice(i,1);store(key,a);render()};
+  d.appendChild(sp);d.appendChild(x);el.appendChild(d);
+ });
+}
 function render(){
- fill('instrList',load('instr'));fill('schedList',load('sched'));
- fill('setInstr',load('instr'));fill('setSched',load('sched'));
+ fill('instrList','instr');fill('schedList','sched');
+ fill('setInstr','instr');fill('setSched','sched');
+ fill('setContacts','contacts');fill('plugList','plugins');
  $('keyBox').value=localStorage.getItem('apikey')||'';
  var m=localStorage.getItem('model')||'';
  $('modelBox').value=(m.indexOf('gemini')===0)?m:DEFAULT_MODEL;
+ $('pitchR').value=localStorage.getItem('pitch')||'1.25';
+ $('rateR').value=localStorage.getItem('rate')||'0.95';
 }
+$('saveInstr').onclick=function(){
+ var v=$('instrBox').value.trim();if(!v)return;
+ var a=load('instr');a.push(v);store('instr',a);$('instrBox').value='';render();
+};
+$('saveSched').onclick=function(){
+ var v=$('schedBox').value.trim();if(!v)return;
+ var at=$('schedAt').value?new Date($('schedAt').value).getTime():0;
+ var a=load('sched');a.push({t:v,at:at,done:false});store('sched',a);
+ $('schedBox').value='';$('schedAt').value='';render();
+};
 $('saveSet').onclick=function(){
  localStorage.setItem('apikey',$('keyBox').value.trim());
  var m=$('modelBox').value.trim();
  localStorage.setItem('model',(m.indexOf('gemini')===0)?m:DEFAULT_MODEL);
- var box=$('setMsg');box.style.display='block';box.textContent='Saved ✓';
-};
-render();
-
-$('runBtn').onclick=function(){
- var m=$('codeMsg');m.style.display='block';
- try{new Function($('codeBox').value)();m.textContent='Done'}
- catch(e){m.textContent='Error: '+e.message}
+ var box=$('setMsg');box.style.display='flex';box.textContent='Saved ✓';
 };
 
+/* ---------- voice out ---------- */
+function fillVoices(){
+ if(!window.speechSynthesis)return;
+ var sel=$('voiceSel');
+ var vs=speechSynthesis.getVoices().filter(function(v){return /^(bn|en|hi)/i.test(v.lang)});
+ sel.innerHTML='<option value="">Auto (female)</option>';
+ vs.forEach(function(v){var o=document.createElement('option');o.value=v.name;o.textContent=v.name+' ('+v.lang+')';sel.appendChild(o)});
+ sel.value=localStorage.getItem('voiceName')||'';
+}
+if(window.speechSynthesis){speechSynthesis.onvoiceschanged=fillVoices;fillVoices()}
+$('voiceSel').onchange=function(){localStorage.setItem('voiceName',this.value)};
+$('pitchR').oninput=function(){localStorage.setItem('pitch',this.value)};
+$('rateR').oninput=function(){localStorage.setItem('rate',this.value)};
+$('testVoice').onclick=function(){speak('জি বস, আমি হাবিবি। আপনি কেমন আছেন?')};
+
+function fixText(t){
+ return t.replace(/(^|[\s,।!?.])বস(?=$|[\s,।!?.])/g,'$1বোস').replace(/[*_#`]/g,'');
+}
 function speak(text){
  if(!window.speechSynthesis)return;
  speechSynthesis.cancel();
- var u=new SpeechSynthesisUtterance(text);
+ text=fixText(text);
  var bn=/[\u0980-\u09FF]/.test(text);
- u.lang=bn?'bn-BD':'en-US';u.pitch=1.35;u.rate=1;
- var vs=speechSynthesis.getVoices();
- var pick=vs.filter(function(v){return v.lang.indexOf(bn?'bn':'en')===0&&/female|woman|girl/i.test(v.name)})[0]
-  ||vs.filter(function(v){return v.lang.indexOf(bn?'bn':'en')===0})[0];
+ var u=new SpeechSynthesisUtterance(text);
+ u.lang=bn?'bn-BD':'en-US';
+ u.pitch=parseFloat(localStorage.getItem('pitch')||'1.25');
+ u.rate=parseFloat(localStorage.getItem('rate')||'0.95');
+ var vs=speechSynthesis.getVoices(),pre=bn?'bn':'en';
+ var saved=localStorage.getItem('voiceName');
+ var pick=vs.filter(function(v){return v.name===saved&&v.lang.indexOf(pre)===0})[0]
+  ||vs.filter(function(v){return v.lang.indexOf(pre)===0&&/female|woman|girl/i.test(v.name)})[0]
+  ||vs.filter(function(v){return v.lang.indexOf(pre)===0})[0];
  if(pick)u.voice=pick;
  u.onstart=function(){avatar.classList.add('speaking')};
- u.onend=u.onerror=function(){avatar.classList.remove('speaking')};
+ u.onend=u.onerror=function(){avatar.classList.remove('speaking');muteUntil=Date.now()+900};
+ muteUntil=Date.now()+60000;
  speechSynthesis.speak(u);
 }
 
+/* ---------- brain ---------- */
 var chatLog=[];
 function systemPrompt(){
- return "You are Habibi, the personal voice assistant of your owner. Call him 'Boss' (বস). "+
- "Speak like a warm, sweet, playful young woman. Mix Bangla and English the way he does, and match his language. "+
- "When he jokes, joke back playfully. Keep replies short (1-3 sentences) since they are spoken aloud. "+
- "Guide him honestly about what is good or bad for him. "+
- "His saved instructions: "+JSON.stringify(load('instr'))+". His schedule: "+JSON.stringify(load('sched'))+".";
+ var sc=load('sched').map(function(x){return itemText('sched',x)});
+ var cn=load('contacts').map(function(c){return c.n});
+ return "You are Habibi, the personal voice assistant of your owner. Always call him বস (write it in Bangla script). "+
+ "Speak like a warm, sweet, soft-spoken, polite young woman with a gentle playful side. Mix Bangla and English the way he does and match his language. "+
+ "Think and react like a caring human: notice his mood, remember what he told you, joke back when he jokes, and lead him honestly toward what is good for him. "+
+ "Keep replies short (1-3 sentences) since they are spoken aloud. Do not use markdown, emojis or lists. "+
+ "Current date and time: "+new Date().toLocaleString()+". "+
+ "His saved instructions and memories: "+JSON.stringify(load('instr'))+". "+
+ "His schedule: "+JSON.stringify(sc)+". His contacts: "+JSON.stringify(cn)+".";
 }
-
 async function ask(text){
  var key=localStorage.getItem('apikey');
- if(!key){return "Boss, আমার AI ব্রেইন এখনো চালু হয়নি। Settings-এ Gemini key বসাও।"}
+ if(!key){return "বস, আমার AI ব্রেইন এখনো চালু হয়নি। Settings-এ Gemini key বসাও।"}
  chatLog.push({role:'user',content:text});
  if(chatLog.length>12)chatLog=chatLog.slice(-12);
  var m=localStorage.getItem('model')||'';
@@ -191,14 +284,44 @@ async function ask(text){
   var c0=(d.candidates||[])[0];
   var parts=(c0&&c0.content&&c0.content.parts)||[];
   var out=parts.map(function(p){return p.text||''}).join('');
-  if(!out){chatLog.pop();return 'Boss, উত্তর আসেনি, আবার বলো।'}
+  if(!out){chatLog.pop();return 'বস, উত্তর আসেনি, আবার বলো।'}
   chatLog.push({role:'assistant',content:out});
   return out;
  }catch(e){chatLog.pop();return 'Net problem: '+e.message}
 }
 
+/* ---------- commands ---------- */
+var Habibi={
+ commands:[],speak:speak,load:load,store:store,render:render,ask:ask,
+ handle:function(t){return handle(t)},
+ reply:function(t){replyEl.textContent=t;speak(t)},
+ addCommand:function(test,run){Habibi.commands.push({test:test,run:run})}
+};
+window.Habibi=Habibi;
+
+function callNow(c){
+ var tel=String(c.tel||'').replace(/[^\d+]/g,'');
+ replyEl.textContent='';
+ var a=document.createElement('a');a.href='tel:'+tel;a.textContent='📞 '+c.n+' কে ফোন দাও';a.style.color='#9fc0ff';
+ replyEl.appendChild(a);
+ speak('ঠিক আছে বস, '+c.n+' কে ফোন লাগাচ্ছি।');
+ setTimeout(function(){location.href='tel:'+tel},1500);
+}
+
 async function handle(text){
  text=text.trim();if(!text)return;
+ for(var i=0;i<Habibi.commands.length;i++){
+  var c=Habibi.commands[i];
+  try{if(c.test(text)){await c.run(text);return}}
+  catch(e){replyEl.textContent='Plugin error: '+e.message;return}
+ }
+ var rm=text.match(/^(মনে রাখো|মনে রেখো|remember)[\s,:]*(.+)/i);
+ if(rm){var a=load('instr');a.push(rm[2]);store('instr',a);render();Habibi.reply('ঠিক আছে বস, মনে রাখলাম।');return}
+ if(/(ফোন|কল|call)/i.test(text)){
+  var low=text.toLowerCase();
+  var hit=load('contacts').filter(function(c){return c.n&&low.indexOf(c.n.toLowerCase())>=0})[0];
+  if(hit){callNow(hit);return}
+ }
  replyEl.textContent='...';
  var out=await ask(text);
  replyEl.textContent=out;speak(out);
@@ -206,9 +329,14 @@ async function handle(text){
 $('send').onclick=function(){var t=$('txt').value;$('txt').value='';handle(t)};
 $('txt').addEventListener('keydown',function(e){if(e.key==='Enter')$('send').click()});
 
+/* ---------- voice in ---------- */
 var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+var wake={on:false,rec:null,armedUntil:0};
+var WAKE_RE=/(হাবিবি|হাবিবী|হাবীবি|হাবিব|habibi|habibie|habibe)/i;
+
 $('micBtn').onclick=function(){
  if(!SR){replyEl.textContent='এই ব্রাউজারে মাইক নেই। Chrome ব্যবহার করো।';return}
+ if(wake.on){replyEl.textContent='আমি শুনছি বস। "হে হাবিবি" বলে কথা বলো।';return}
  var rec=new SR();rec.lang='bn-BD';
  $('micBtn').classList.add('on');
  rec.onresult=function(e){var t=e.results[0][0].transcript;replyEl.textContent='🎤 '+t;handle(t)};
@@ -216,6 +344,124 @@ $('micBtn').onclick=function(){
  rec.onend=function(){$('micBtn').classList.remove('on')};
  try{rec.start()}catch(e){}
 };
+
+function setListenUI(){$('listenBtn').classList.toggle('on',wake.on)}
+function onHeard(t){
+ var m=t.match(WAKE_RE);
+ if(m){
+  var cmd=t.slice(m.index+m[0].length).replace(/^[\s,।!?.]+/,'');
+  if(cmd){handle(cmd)}
+  else{wake.armedUntil=Date.now()+12000;replyEl.textContent='জি বস?';speak('জি বস?')}
+ }else if(Date.now()<wake.armedUntil){
+  wake.armedUntil=0;handle(t);
+ }
+}
+function runWake(){
+ if(!wake.on)return;
+ var rec=new SR();wake.rec=rec;
+ rec.lang='bn-BD';rec.continuous=true;rec.interimResults=false;
+ rec.onresult=function(e){
+  for(var i=e.resultIndex;i<e.results.length;i++){
+   if(!e.results[i].isFinal)continue;
+   if(speechSynthesis.speaking||Date.now()<muteUntil)continue;
+   onHeard(e.results[i][0].transcript.trim());
+  }
+ };
+ rec.onerror=function(e){
+  if(e.error==='not-allowed'||e.error==='service-not-allowed'){
+   wake.on=false;setListenUI();
+   replyEl.textContent='Mic permission দাও, তারপর 🎧 আবার চাপো।';
+  }
+ };
+ rec.onend=function(){if(wake.on)setTimeout(runWake,400)};
+ try{rec.start()}catch(e){setTimeout(runWake,1000)}
+}
+function startWake(){
+ if(!SR){replyEl.textContent='এই ব্রাউজারে মাইক নেই। Chrome ব্যবহার করো।';return}
+ wake.on=true;setListenUI();
+ try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission()}catch(e){}
+ replyEl.textContent='আমি শুনছি বস। "হে হাবিবি" বলো।';
+ runWake();
+}
+function stopWake(){
+ wake.on=false;setListenUI();
+ try{wake.rec&&wake.rec.stop()}catch(e){}
+ replyEl.textContent='শোনা বন্ধ করলাম।';
+}
+$('listenBtn').onclick=function(){wake.on?stopWake():startWake()};
+
+/* ---------- reminders ---------- */
+function notify(msg){
+ try{if('Notification' in window&&Notification.permission==='granted')new Notification('Habibi',{body:msg})}catch(e){}
+ replyEl.textContent='⏰ '+msg;
+ speak('বস, রিমাইন্ডার। '+msg);
+}
+setInterval(function(){
+ var a=load('sched'),ch=false,now=Date.now();
+ a.forEach(function(x){
+  if(x&&typeof x==='object'&&x.at&&!x.done&&x.at<=now){x.done=true;ch=true;notify(x.t)}
+ });
+ if(ch){store('sched',a);render()}
+},15000);
+
+/* ---------- contacts ---------- */
+$('impContacts').onclick=async function(){
+ var m=$('conMsg');m.style.display='flex';
+ if(!('contacts' in navigator)||!navigator.contacts.select){
+  m.textContent='এই ব্রাউজারে Contact Picker নেই (Android Chrome-এ কাজ করে)।';return}
+ try{
+  var list=await navigator.contacts.select(['name','tel'],{multiple:true});
+  var a=load('contacts');
+  list.forEach(function(c){if(c.tel&&c.tel[0])a.push({n:(c.name&&c.name[0])||c.tel[0],tel:c.tel[0]})});
+  store('contacts',a);render();m.textContent='Imported '+list.length;
+ }catch(e){m.textContent='Error: '+e.message}
+};
+
+/* ---------- backup ---------- */
+$('expBtn').onclick=function(){
+ var o={};
+ ['instr','sched','contacts','plugins','model','voiceName','pitch','rate'].forEach(function(k){
+  var v=localStorage.getItem(k);if(v!==null)o[k]=v});
+ var b=new Blob([JSON.stringify(o,null,1)],{type:'application/json'});
+ var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='habibi-backup.json';
+ document.body.appendChild(a);a.click();a.remove();
+ var m=$('dataMsg');m.style.display='flex';m.textContent='Backup downloaded (API key বাদে)';
+};
+$('impFile').onchange=function(){
+ var f=this.files[0];if(!f)return;
+ var r=new FileReader(),m=$('dataMsg');m.style.display='flex';
+ r.onload=function(){
+  try{
+   var o=JSON.parse(r.result);
+   Object.keys(o).forEach(function(k){if(k!=='apikey')localStorage.setItem(k,o[k])});
+   render();m.textContent='Restored ✓';
+  }catch(e){m.textContent='Error: '+e.message}
+ };
+ r.readAsText(f);
+};
+
+/* ---------- developer ---------- */
+function runPlugin(p){
+ try{new Function('Habibi',p.code)(Habibi)}
+ catch(e){replyEl.textContent='Plugin "'+p.name+'" error: '+e.message}
+}
+$('runBtn').onclick=function(){
+ var m=$('codeMsg');m.style.display='flex';
+ try{new Function('Habibi',$('codeBox').value)(Habibi);m.textContent='Done'}
+ catch(e){m.textContent='Error: '+e.message}
+};
+$('plugBtn').onclick=function(){
+ var c=$('codeBox').value,m=$('codeMsg');m.style.display='flex';
+ if(!c.trim()){m.textContent='কোড ফাঁকা';return}
+ var a=load('plugins');
+ a.push({name:$('plugName').value.trim()||('plugin '+(a.length+1)),code:c});
+ store('plugins',a);runPlugin(a[a.length-1]);render();
+ m.textContent='Saved & running';
+};
+$('updBtn').onclick=function(){location.href=location.pathname+'?v='+Date.now()};
+
+render();
+load('plugins').forEach(runPlugin);
 </script>
 </body>
 </html>
