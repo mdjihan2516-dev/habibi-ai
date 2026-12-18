@@ -22,7 +22,8 @@ html,body{height:100%;background:#0a1a3f;color:#fff;font-family:sans-serif;overf
 .star{position:absolute;width:5px;height:5px;background:#fff;border-radius:50%;opacity:.8;animation:rise 4s linear infinite}
 @keyframes rise{from{transform:translateY(40px);opacity:0}30%{opacity:.9}to{transform:translateY(-200px);opacity:0}}
 #reply{min-height:60px;max-height:25vh;overflow-y:auto;max-width:92%;text-align:center;font-size:15px;opacity:.95;padding:0 10px}
-#bar{display:flex;gap:8px;width:100%;padding:10px 14px 28px}
+#vstat{font-size:11px;opacity:.55;min-height:14px;text-align:center;padding:0 10px}
+#bar{display:flex;gap:8px;width:100%;padding:8px 14px 28px}
 #txt{flex:1;min-width:0;padding:12px;border-radius:20px;border:1px solid #4a6bd6;background:#0d2257;color:#fff}
 #send,#micBtn,#listenBtn{width:46px;height:46px;border-radius:50%;border:none;background:#2f5bff;color:#fff;font-size:19px;flex:none}
 #micBtn.on{background:#e03a5a}
@@ -43,7 +44,7 @@ textarea{height:100px}
 h3{margin-top:14px}
 details{margin-top:10px}
 summary{padding:12px;background:#17337a;border-radius:8px;font-weight:bold}
-details>div,details>input,details>select{margin-top:6px}
+.lbl{display:block;margin-top:10px}
 </style>
 </head>
 <body>
@@ -54,6 +55,7 @@ details>div,details>input,details>select{margin-top:6px}
   <h1>HABIBI</h1>
   <div id="stage"><div id="avatar"></div></div>
   <div id="reply">বস, আমি রেডি।</div>
+  <div id="vstat"></div>
   <div id="bar">
     <input id="txt" placeholder="Type here...">
     <button id="send">&#10148;</button>
@@ -93,8 +95,18 @@ details>div,details>input,details>select{margin-top:6px}
       <div id="setMsg" class="item" style="display:none"></div>
     </details>
 
-    <details>
+    <details open>
       <summary>Voice</summary>
+      <label class="lbl"><input type="checkbox" id="gvOn"> Gemini মেয়েলি কণ্ঠ (ভালো)</label>
+      <select class="f" id="gvoiceSel">
+        <option value="Achernar">Achernar (নরম)</option>
+        <option value="Aoede">Aoede</option>
+        <option value="Leda">Leda</option>
+        <option value="Kore">Kore</option>
+        <option value="Zephyr">Zephyr</option>
+      </select>
+      <input class="f" id="ttsModel" placeholder="Voice model">
+      <div class="lbl">ফোনের কণ্ঠ (Gemini না চললে)</div>
       <select class="f" id="voiceSel"></select>
       <div>Pitch</div>
       <input id="pitchR" type="range" min="0.8" max="1.8" step="0.05" style="width:100%">
@@ -149,6 +161,7 @@ window.onerror=function(msg){var r=$('reply');if(r)r.textContent='Error: '+msg};
 
 var panel=$('panel'), avatar=$('avatar'), replyEl=$('reply');
 var DEFAULT_MODEL='gemini-3.5-flash-lite';
+var DEFAULT_TTS='gemini-3.1-flash-tts-preview';
 var muteUntil=0;
 
 for(var i=0;i<14;i++){var s=document.createElement('div');s.className='star';
@@ -195,6 +208,9 @@ function render(){
  $('modelBox').value=(m.indexOf('gemini')===0)?m:DEFAULT_MODEL;
  $('pitchR').value=localStorage.getItem('pitch')||'1.25';
  $('rateR').value=localStorage.getItem('rate')||'0.95';
+ $('gvOn').checked=localStorage.getItem('gv')!=='off';
+ $('gvoiceSel').value=localStorage.getItem('gvoice')||'Achernar';
+ $('ttsModel').value=localStorage.getItem('ttsModel')||DEFAULT_TTS;
 }
 $('saveInstr').onclick=function(){
  var v=$('instrBox').value.trim();if(!v)return;
@@ -214,6 +230,7 @@ $('saveSet').onclick=function(){
 };
 
 /* ---------- voice out ---------- */
+function setVstat(t){$('vstat').textContent=t||''}
 function fillVoices(){
  if(!window.speechSynthesis)return;
  var sel=$('voiceSel');
@@ -226,15 +243,53 @@ if(window.speechSynthesis){speechSynthesis.onvoiceschanged=fillVoices;fillVoices
 $('voiceSel').onchange=function(){localStorage.setItem('voiceName',this.value)};
 $('pitchR').oninput=function(){localStorage.setItem('pitch',this.value)};
 $('rateR').oninput=function(){localStorage.setItem('rate',this.value)};
+$('gvOn').onchange=function(){localStorage.setItem('gv',this.checked?'on':'off')};
+$('gvoiceSel').onchange=function(){localStorage.setItem('gvoice',this.value)};
+$('ttsModel').onchange=function(){localStorage.setItem('ttsModel',this.value.trim()||DEFAULT_TTS)};
 $('testVoice').onclick=function(){speak('জি বস, আমি হাবিবি। আপনি কেমন আছেন?')};
 
 function fixText(t){
  return t.replace(/(^|[\s,।!?.])বস(?=$|[\s,।!?.])/g,'$1বোস').replace(/[*_#`]/g,'');
 }
-function speak(text){
+
+var ttsAudio=null,ttsPlaying=false,speakId=0;
+function stopSpeech(){
+ speakId++;
+ if(window.speechSynthesis)speechSynthesis.cancel();
+ if(ttsAudio){try{ttsAudio.pause()}catch(e){}ttsAudio=null}
+ ttsPlaying=false;avatar.classList.remove('speaking');
+}
+function endSpeak(){ttsPlaying=false;avatar.classList.remove('speaking');muteUntil=Date.now()+900}
+
+function pcmToWav(b64,mime){
+ var rate=24000,mm=/rate=(\d+)/.exec(mime||'');if(mm)rate=parseInt(mm[1],10);
+ var bin=atob(b64),len=bin.length,buf=new ArrayBuffer(44+len),v=new DataView(buf);
+ function w(o,s){for(var i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))}
+ w(0,'RIFF');v.setUint32(4,36+len,true);w(8,'WAVE');w(12,'fmt ');
+ v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+ v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);
+ w(36,'data');v.setUint32(40,len,true);
+ var u=new Uint8Array(buf,44);for(var j=0;j<len;j++)u[j]=bin.charCodeAt(j);
+ return new Blob([buf],{type:'audio/wav'});
+}
+async function geminiTTS(text,key){
+ var model=localStorage.getItem('ttsModel')||DEFAULT_TTS;
+ var voice=localStorage.getItem('gvoice')||'Achernar';
+ var r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'POST',
+  headers:{'content-type':'application/json','x-goog-api-key':key},
+  body:JSON.stringify({
+   contents:[{parts:[{text:"Say in a soft, sweet, gentle and polite young woman's voice, with clear natural pronunciation: "+text}]}],
+   generationConfig:{responseModalities:['AUDIO'],
+    speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:voice}}}}})});
+ var d=await r.json();
+ if(d.error)throw new Error(String(d.error.message||'error').slice(0,90));
+ var p=(((d.candidates||[])[0]||{}).content||{}).parts||[];
+ var inl=p[0]&&(p[0].inlineData||p[0].inline_data);
+ if(!inl||!inl.data)throw new Error('no audio');
+ return pcmToWav(inl.data,inl.mimeType||inl.mime_type||'');
+}
+function browserSpeak(text){
  if(!window.speechSynthesis)return;
- speechSynthesis.cancel();
- text=fixText(text);
  var bn=/[\u0980-\u09FF]/.test(text);
  var u=new SpeechSynthesisUtterance(text);
  u.lang=bn?'bn-BD':'en-US';
@@ -247,9 +302,34 @@ function speak(text){
   ||vs.filter(function(v){return v.lang.indexOf(pre)===0})[0];
  if(pick)u.voice=pick;
  u.onstart=function(){avatar.classList.add('speaking')};
- u.onend=u.onerror=function(){avatar.classList.remove('speaking');muteUntil=Date.now()+900};
+ u.onend=u.onerror=function(){endSpeak()};
  muteUntil=Date.now()+60000;
  speechSynthesis.speak(u);
+}
+async function speak(text){
+ stopSpeech();
+ var id=speakId;
+ text=fixText(text).slice(0,700);
+ muteUntil=Date.now()+60000;
+ var key=localStorage.getItem('apikey');
+ if(key&&localStorage.getItem('gv')!=='off'){
+  try{
+   var blob=await geminiTTS(text,key);
+   if(id!==speakId)return;
+   var url=URL.createObjectURL(blob);
+   var au=new Audio(url);ttsAudio=au;ttsPlaying=true;
+   au.onplay=function(){avatar.classList.add('speaking')};
+   au.onended=au.onerror=function(){endSpeak();URL.revokeObjectURL(url)};
+   await au.play();
+   setVstat('Gemini voice ✓');
+   return;
+  }catch(e){
+   if(id!==speakId)return;
+   ttsAudio=null;ttsPlaying=false;
+   setVstat('ফোনের কণ্ঠ ব্যবহার হচ্ছে ('+e.message+')');
+  }
+ }
+ browserSpeak(text);
 }
 
 /* ---------- brain ---------- */
@@ -305,7 +385,7 @@ function callNow(c){
  var a=document.createElement('a');a.href='tel:'+tel;a.textContent='📞 '+c.n+' কে ফোন দাও';a.style.color='#9fc0ff';
  replyEl.appendChild(a);
  speak('ঠিক আছে বস, '+c.n+' কে ফোন লাগাচ্ছি।');
- setTimeout(function(){location.href='tel:'+tel},1500);
+ setTimeout(function(){location.href='tel:'+tel},2500);
 }
 
 async function handle(text){
@@ -363,7 +443,7 @@ function runWake(){
  rec.onresult=function(e){
   for(var i=e.resultIndex;i<e.results.length;i++){
    if(!e.results[i].isFinal)continue;
-   if(speechSynthesis.speaking||Date.now()<muteUntil)continue;
+   if(ttsPlaying||(window.speechSynthesis&&speechSynthesis.speaking)||Date.now()<muteUntil)continue;
    onHeard(e.results[i][0].transcript.trim());
   }
  };
@@ -420,7 +500,7 @@ $('impContacts').onclick=async function(){
 /* ---------- backup ---------- */
 $('expBtn').onclick=function(){
  var o={};
- ['instr','sched','contacts','plugins','model','voiceName','pitch','rate'].forEach(function(k){
+ ['instr','sched','contacts','plugins','model','voiceName','pitch','rate','gv','gvoice','ttsModel'].forEach(function(k){
   var v=localStorage.getItem(k);if(v!==null)o[k]=v});
  var b=new Blob([JSON.stringify(o,null,1)],{type:'application/json'});
  var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='habibi-backup.json';
