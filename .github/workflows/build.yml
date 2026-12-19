@@ -50,6 +50,7 @@ jobs:
           public class MainActivity extends BridgeActivity {
             @Override public void onCreate(Bundle savedInstanceState) {
               super.onCreate(savedInstanceState);
+              try { Speaker.fixMute(this); } catch (Throwable t) {}
               try {
                 WebView w = getBridge().getWebView();
                 HabibiBridge.WV = new WeakReference<WebView>(w);
@@ -97,6 +98,17 @@ jobs:
               return c.getApplicationContext().getSharedPreferences("habibi", Context.MODE_PRIVATE);
             }
 
+            public static void fixMute(Context c) {
+              SharedPreferences p = prefs(c);
+              if (p.getBoolean("muted", false)) {
+                try {
+                  ((AudioManager) c.getSystemService(Context.AUDIO_SERVICE))
+                      .adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                } catch (Throwable t) {}
+                p.edit().putBoolean("muted", false).apply();
+              }
+            }
+
             public static void speak(final Context ctx, final String text, final Runnable done) {
               final Context c = ctx.getApplicationContext();
               pending.incrementAndGet();
@@ -109,7 +121,7 @@ jobs:
                     SharedPreferences p = prefs(c);
                     String key = p.getString("apikey", "");
                     boolean ok = false;
-                    if (key.length() > 0 && !"off".equals(p.getString("gv", "on"))) {
+                    if (key.length() > 0 && "on".equals(p.getString("gv", "off"))) {
                       try { ok = geminiSpeak(clean, key, p); } catch (Throwable t) { ok = false; }
                     }
                     if (!ok) { try { deviceSpeak(c, clean); } catch (Throwable t) {} }
@@ -200,7 +212,7 @@ jobs:
               if (!ttsReady || tts == null) return;
               boolean bn = text.matches("(?s).*[\\u0980-\\u09FF].*");
               tts.setLanguage(bn ? new Locale("bn", "BD") : Locale.US);
-              tts.setPitch(1.3f);
+              tts.setPitch(1.2f);
               tts.setSpeechRate(0.95f);
               final CountDownLatch fin = new CountDownLatch(1);
               tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
@@ -220,36 +232,64 @@ jobs:
           import android.content.Context;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
           import android.database.Cursor;
           import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
           import android.provider.ContactsContract;
+          import android.provider.MediaStore;
+          import android.provider.Settings;
           import android.telecom.TelecomManager;
           import org.json.JSONArray;
           import org.json.JSONObject;
           import java.util.ArrayList;
           import java.util.Date;
+          import java.util.List;
           import java.util.Locale;
           import java.util.regex.Matcher;
           import java.util.regex.Pattern;
 
           public class Commands {
             static final int CI = Pattern.CASE_INSENSITIVE;
-            static final ArrayList<String[]> HIST = new ArrayList<String[]>();
+
+            static final String[][] ALIAS = {
+              {"হোয়াটসঅ্যাপ|হোয়াটসএপ|হোয়াটস অ্যাপ|হোয়াটস্যাপ|whatsapp|whats app", "com.whatsapp", "WhatsApp"},
+              {"ইউটিউব|ইউটিউভ|youtube|you tube", "com.google.android.youtube", "YouTube"},
+              {"ফেসবুক|facebook", "com.facebook.katana", "Facebook"},
+              {"মেসেঞ্জার|মেসেনজার|messenger", "com.facebook.orca", "Messenger"},
+              {"ক্রোম|chrome", "com.android.chrome", "Chrome"},
+              {"ইনস্টাগ্রাম|ইন্সটাগ্রাম|instagram", "com.instagram.android", "Instagram"},
+              {"টেলিগ্রাম|telegram", "org.telegram.messenger", "Telegram"},
+              {"জিমেইল|gmail", "com.google.android.gm", "Gmail"},
+              {"ম্যাপ|maps", "com.google.android.apps.maps", "Maps"},
+              {"প্লে স্টোর|প্লেস্টোর|play store", "com.android.vending", "Play Store"},
+              {"গ্যালারি|গ্যালারী|gallery|ফটোস|photos", "com.google.android.apps.photos", "Photos"},
+              {"বিকাশ|bkash", "com.bKash.customerapp", "bKash"},
+              {"নগদ|nagad", "com.konasl.nagad", "Nagad"},
+              {"সেটিংস|সেটিং|settings", "!settings", "Settings"},
+              {"ক্যামেরা|camera", "!camera", "Camera"}
+            };
 
             static boolean has(String re, String s) {
               return Pattern.compile(re, CI).matcher(s).find();
             }
 
             public static String handle(Context c, String text) throws Exception {
-              Matcher rm = Pattern.compile("^(মনে রাখো|মনে রেখো|remember)[\\s,:]*(.+)", CI | Pattern.DOTALL).matcher(text.trim());
+              String t = text.trim();
+              Matcher rm = Pattern.compile("^(মনে রাখো|মনে রেখো|remember)[\\s,:]*(.+)", CI | Pattern.DOTALL).matcher(t);
               if (rm.find()) { addInstr(c, rm.group(2)); return "ঠিক আছে বস, মনে রাখলাম।"; }
-              if (has("(নোটিফিকেশন|notification|মেসেজ|ম্যাসেজ|message|sms|এসএমএস)", text)
-                  && has("(পড়|read|শোন|বলো|দেখাও|এসেছে)", text)) return readMessages(c);
-              if (has("(ফোন|কল|call)", text)) {
-                if (callByName(c, text)) return null;
+              if (has("(নোটিফিকেশন|notification|মেসেজ|ম্যাসেজ|message|sms|এসএমএস)", t)
+                  && has("(পড়|read|শোন|বলো|দেখাও|এসেছে)", t)) return readMessages(c);
+              if (has("(খোলো|খুলো|ওপেন|open|চালু করো|চালাও|যাও|launch)", t)) {
+                String r = openApp(c, t);
+                if (r != null) return r;
               }
-              return chat(c, text);
+              if (has("(ফোন|কল|call)", t)) {
+                if (callByName(c, t)) return null;
+              }
+              return chat(c, t);
             }
 
             static void addInstr(Context c, String s) {
@@ -259,6 +299,48 @@ jobs:
                 a.put(s);
                 p.edit().putString("instr", a.toString()).apply();
               } catch (Throwable t) {}
+            }
+
+            static String openApp(Context c, String text) {
+              try {
+                String low = text.toLowerCase(Locale.ROOT);
+                PackageManager pm = c.getPackageManager();
+                String pkg = null, label = null;
+                for (String[] a : ALIAS) {
+                  if (Pattern.compile("(" + a[0] + ")", CI).matcher(text).find()) {
+                    if (a[1].startsWith("!") || pm.getLaunchIntentForPackage(a[1]) != null) {
+                      pkg = a[1]; label = a[2]; break;
+                    }
+                  }
+                }
+                if (pkg == null) {
+                  Intent li = new Intent(Intent.ACTION_MAIN, null);
+                  li.addCategory(Intent.CATEGORY_LAUNCHER);
+                  List<ResolveInfo> l = pm.queryIntentActivities(li, 0);
+                  int best = 0;
+                  for (ResolveInfo ri : l) {
+                    String lb = ri.loadLabel(pm).toString();
+                    String ll = lb.toLowerCase(Locale.ROOT).trim();
+                    if (ll.length() >= 3 && low.contains(ll) && ll.length() > best) {
+                      best = ll.length(); pkg = ri.activityInfo.packageName; label = lb;
+                    }
+                  }
+                }
+                if (pkg == null) return null;
+                Intent in;
+                if ("!settings".equals(pkg)) in = new Intent(Settings.ACTION_SETTINGS);
+                else if ("!camera".equals(pkg)) in = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+                else in = pm.getLaunchIntentForPackage(pkg);
+                if (in == null) return null;
+                in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                c.startActivity(in);
+                String r = "ঠিক আছে বস, " + label + " খুলছি।";
+                if (Build.VERSION.SDK_INT >= 29 && !Settings.canDrawOverlays(c))
+                  r += " যদি না খোলে, Habibi-র Settings-এ Display over other apps অনুমতি দাও।";
+                return r;
+              } catch (Throwable t) {
+                return null;
+              }
             }
 
             static boolean callByName(final Context c, String text) {
@@ -371,14 +453,24 @@ jobs:
               return "You are Habibi, the personal voice assistant of your owner. Always call him বস (write it in Bangla script). "
                   + "Speak like a warm, sweet, soft-spoken, polite young woman with a gentle playful side. Mix Bangla and English the way he does and match his language. "
                   + "Think and react like a caring human: notice his mood, remember what he told you, joke back when he jokes, and lead him honestly toward what is good for him. "
-                  + "Keep replies short (1-3 sentences) since they are spoken aloud. Do not use markdown, emojis or lists. "
+                  + "Use the conversation history to stay consistent. Keep replies to 1-2 short sentences since they are spoken aloud. Do not use markdown, emojis or lists. "
+                  + "You can only talk here. Never claim you opened an app, made a call or sent a message; the app does those itself when he asks clearly. If he asks for something you cannot do, say so briefly. "
                   + "Current date and time: " + now + ". "
                   + "His saved instructions and memories: " + p.getString("instr", "[]") + ". "
                   + "His schedule: " + sc + ".";
             }
 
-            static void popLast() {
-              synchronized (HIST) { if (HIST.size() > 0) HIST.remove(HIST.size() - 1); }
+            static JSONArray loadHist(SharedPreferences p) {
+              try { return new JSONArray(p.getString("hist", "[]")); } catch (Throwable t) { return new JSONArray(); }
+            }
+
+            static void saveHist(SharedPreferences p, JSONArray a) {
+              try {
+                JSONArray o = new JSONArray();
+                int s = Math.max(0, a.length() - 30);
+                for (int i = s; i < a.length(); i++) o.put(a.get(i));
+                p.edit().putString("hist", o.toString()).apply();
+              } catch (Throwable t) {}
             }
 
             static String chat(Context c, String text) throws Exception {
@@ -387,26 +479,24 @@ jobs:
               if (key.length() == 0) return "বস, আমার AI ব্রেইনের key নেই। অ্যাপের Settings-এ বসাও।";
               String model = p.getString("model", "");
               if (!model.startsWith("gemini")) model = "gemini-3.5-flash-lite";
-              synchronized (HIST) {
-                HIST.add(new String[]{"user", text});
-                while (HIST.size() > 12) HIST.remove(0);
-                while (HIST.size() > 0 && !"user".equals(HIST.get(0)[0])) HIST.remove(0);
+              JSONArray h = loadHist(p);
+              while (h.length() > 0 && !"user".equals(h.getJSONObject(0).optString("r", ""))) h.remove(0);
+              JSONArray cs = new JSONArray();
+              for (int i = 0; i < h.length(); i++) {
+                JSONObject o = h.getJSONObject(i);
+                cs.put(new JSONObject().put("role", o.optString("r", "user")).put("parts",
+                    new JSONArray().put(new JSONObject().put("text", o.optString("t", "")))));
               }
+              cs.put(new JSONObject().put("role", "user").put("parts",
+                  new JSONArray().put(new JSONObject().put("text", text))));
               JSONObject body = new JSONObject();
               body.put("system_instruction", new JSONObject().put("parts",
                   new JSONArray().put(new JSONObject().put("text", system(p)))));
-              JSONArray cs = new JSONArray();
-              synchronized (HIST) {
-                for (String[] h : HIST)
-                  cs.put(new JSONObject().put("role", h[0]).put("parts",
-                      new JSONArray().put(new JSONObject().put("text", h[1]))));
-              }
               body.put("contents", cs);
-              body.put("generationConfig", new JSONObject().put("maxOutputTokens", 800));
+              body.put("generationConfig", new JSONObject().put("maxOutputTokens", 400));
               String r = Speaker.post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", key, body.toString());
               JSONObject d = new JSONObject(r);
               if (d.has("error")) {
-                popLast();
                 String m = d.getJSONObject("error").optString("message", "error");
                 if (m.length() > 90) m = m.substring(0, 90);
                 return "বস, সমস্যা হয়েছে: " + m;
@@ -420,8 +510,10 @@ jobs:
                   if (ps != null) for (int i = 0; i < ps.length(); i++) out += ps.getJSONObject(i).optString("text", "");
                 }
               }
-              if (out.length() == 0) { popLast(); return "বস, উত্তর আসেনি, আবার বলো।"; }
-              synchronized (HIST) { HIST.add(new String[]{"model", out}); }
+              if (out.length() == 0) return "বস, উত্তর আসেনি, আবার বলো।";
+              h.put(new JSONObject().put("r", "user").put("t", text));
+              h.put(new JSONObject().put("r", "model").put("t", out));
+              saveHist(p, h);
               return out;
             }
           }
@@ -458,17 +550,22 @@ jobs:
           public class ListenService extends Service {
             static volatile ListenService inst;
             static volatile boolean running = false;
+            static volatile boolean inCall = false;
             static volatile long ignoreUntil = 0;
             static final Pattern WAKE = Pattern.compile("(হাবিবি|হাবিবী|হাবীবি|হাবিব|habibi|habibie|habibe)", Pattern.CASE_INSENSITIVE);
+            static final Pattern STOP = Pattern.compile("(বন্ধ করো|বন্ধ কর|ঘুমাও|ঘুমিয়ে পড়ো|থামো|চুপ করো|চুপ কর|stop listening|go to sleep|sleep now|goodbye|bye bye|বাই বাই|আর শুনতে হবে না)", Pattern.CASE_INSENSITIVE);
 
             final Handler main = new Handler(Looper.getMainLooper());
             SpeechRecognizer sr;
             boolean wantListen = false;
-            long armedUntil = 0;
+            boolean active = false;
+            boolean muted = false;
+            int errStreak = 0;
             AudioManager am;
             PowerManager.WakeLock wl;
 
             final Runnable startRunnable = new Runnable() { public void run() { startRec(); } };
+            final Runnable unmuteRunnable = new Runnable() { public void run() { unmuteAll(); } };
             final Runnable remindRunnable = new Runnable() {
               public void run() { checkReminders(); main.postDelayed(this, 20000); }
             };
@@ -492,7 +589,7 @@ jobs:
             @Override public int onStartCommand(Intent i, int f, int id) {
               if (i != null && "stop".equals(i.getAction())) { stopSelf(); return START_NOT_STICKY; }
               if (!wantListen) { wantListen = true; main.post(startRunnable); }
-              return START_STICKY;
+              return START_NOT_STICKY;
             }
 
             @Override public void onDestroy() {
@@ -506,32 +603,56 @@ jobs:
               super.onDestroy();
             }
 
+            Notification buildNotif(String text) {
+              NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+              if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel("habibi", "Habibi listening", NotificationManager.IMPORTANCE_LOW));
+              }
+              PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+              PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, ListenService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+              Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, "habibi") : new Notification.Builder(this);
+              b.setContentTitle("Habibi").setContentText(text)
+                  .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(open)
+                  .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop).setOngoing(true);
+              return b.build();
+            }
+
             void startFg() {
               try {
+                Notification n = buildNotif("\"হে হাবিবি\" বলো");
+                if (Build.VERSION.SDK_INT >= 30) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                else startForeground(1, n);
+              } catch (Throwable t) {}
+            }
+
+            void updateNotif(boolean awake) {
+              try {
                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                if (Build.VERSION.SDK_INT >= 26) {
-                  nm.createNotificationChannel(new NotificationChannel("habibi", "Habibi listening", NotificationManager.IMPORTANCE_LOW));
-                }
-                PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-                PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, ListenService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-                Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, "habibi") : new Notification.Builder(this);
-                b.setContentTitle("Habibi শুনছে").setContentText("\"হে হাবিবি\" বলো")
-                    .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(open)
-                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop).setOngoing(true);
-                if (Build.VERSION.SDK_INT >= 30) startForeground(1, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-                else startForeground(1, b.build());
+                nm.notify(1, buildNotif(awake ? "জেগে আছি, বলো বস" : "\"হে হাবিবি\" বলো"));
               } catch (Throwable t) {}
             }
 
             void muteBeep() {
               try {
                 if ("off".equals(Speaker.prefs(this).getString("muteMusic", "on"))) return;
-                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+                if (am.isMusicActive()) return;
+                if (!muted) {
+                  am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+                  muted = true;
+                  Speaker.prefs(this).edit().putBoolean("muted", true).apply();
+                }
+                main.removeCallbacks(unmuteRunnable);
+                main.postDelayed(unmuteRunnable, 800);
               } catch (Throwable t) {}
             }
 
             void unmuteAll() {
-              try { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0); } catch (Throwable t) {}
+              main.removeCallbacks(unmuteRunnable);
+              if (muted) {
+                try { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0); } catch (Throwable t) {}
+                muted = false;
+                try { Speaker.prefs(this).edit().putBoolean("muted", false).apply(); } catch (Throwable t) {}
+              }
             }
 
             void killRec() {
@@ -548,12 +669,14 @@ jobs:
             }
 
             void startRec() {
-              if (!wantListen || Speaker.speaking) return;
+              if (!wantListen) return;
+              if (Speaker.speaking || Speaker.pending.get() > 0) { scheduleRestart(700); return; }
+              if (inCall) { scheduleRestart(3000); return; }
               long wait = ignoreUntil - System.currentTimeMillis();
               if (wait > 0) { scheduleRestart(wait + 100); return; }
               try {
                 killRec();
-                if (!SpeechRecognizer.isRecognitionAvailable(this)) { scheduleRestart(5000); return; }
+                if (!SpeechRecognizer.isRecognitionAvailable(this)) { scheduleRestart(8000); return; }
                 sr = SpeechRecognizer.createSpeechRecognizer(this);
                 sr.setRecognitionListener(listener);
                 Intent in = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -562,9 +685,11 @@ jobs:
                 in.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
                 in.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
                 in.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+                in.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100);
+                in.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900);
                 muteBeep();
                 sr.startListening(in);
-              } catch (Throwable t) { scheduleRestart(1500); }
+              } catch (Throwable t) { errStreak++; scheduleRestart(2000); }
             }
 
             final RecognitionListener listener = new RecognitionListener() {
@@ -577,32 +702,64 @@ jobs:
               public void onEvent(int t, Bundle b) {}
               public void onError(int e) {
                 if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { wantListen = false; stopSelf(); return; }
-                scheduleRestart(e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1200 : 250);
+                if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                  errStreak = 0;
+                  scheduleRestart(300);
+                  return;
+                }
+                errStreak++;
+                if (errStreak > 12) {
+                  wantListen = false;
+                  Speaker.speak(ListenService.this, "বস, বারবার সমস্যা হচ্ছে, তাই শোনা বন্ধ করলাম।", null);
+                  stopSelf();
+                  return;
+                }
+                long d;
+                if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) d = 1500 + Math.min(errStreak, 10) * 500L;
+                else d = Math.min(15000L, 500L * (1 << Math.min(errStreak, 5)));
+                scheduleRestart(d);
               }
               public void onResults(Bundle b) {
+                errStreak = 0;
                 ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                boolean skip = Speaker.speaking || System.currentTimeMillis() < ignoreUntil;
+                boolean skip = Speaker.speaking || inCall || System.currentTimeMillis() < ignoreUntil;
                 if (l != null && l.size() > 0 && !skip) onHeard(l);
-                scheduleRestart(250);
+                scheduleRestart(300);
               }
             };
 
+            String afterWake(String s) {
+              Matcher m = WAKE.matcher(s);
+              if (!m.find()) return s.trim();
+              return s.substring(m.end()).replaceFirst("^[\\s,।!?.]+", "").trim();
+            }
+
             void onHeard(ArrayList<String> l) {
+              String first = l.get(0).trim();
+              if (first.length() < 2) return;
+              if (active) {
+                if (STOP.matcher(first).find()) {
+                  active = false;
+                  updateNotif(false);
+                  Speaker.speak(this, "ঠিক আছে বস, আমি ঘুমাচ্ছি। আবার ডাকলে জেগে উঠব।", null);
+                  return;
+                }
+                String cmd = first;
+                if (WAKE.matcher(first).find()) {
+                  cmd = afterWake(first);
+                  if (cmd.length() < 2) { Speaker.speak(this, "জি বস?", null); return; }
+                }
+                runCommand(cmd);
+                return;
+              }
               String hit = null;
               for (String s : l) { if (WAKE.matcher(s).find()) { hit = s; break; } }
-              if (hit != null) {
-                Matcher m = WAKE.matcher(hit);
-                m.find();
-                String cmd = hit.substring(m.end()).replaceFirst("^[\\s,।!?.]+", "").trim();
-                if (cmd.length() > 1) runCommand(cmd);
-                else {
-                  armedUntil = System.currentTimeMillis() + 12000;
-                  Speaker.speak(this, "জি বস?", null);
-                }
-              } else if (System.currentTimeMillis() < armedUntil) {
-                armedUntil = 0;
-                runCommand(l.get(0));
-              }
+              if (hit == null) return;
+              active = true;
+              updateNotif(true);
+              String cmd = afterWake(hit);
+              if (cmd.length() > 1 && !STOP.matcher(cmd).find()) runCommand(cmd);
+              else Speaker.speak(this, "জি বস?", null);
             }
 
             void runCommand(final String cmd) {
@@ -638,6 +795,23 @@ jobs:
                 }
                 if (ch) p.edit().putString("sched", a.toString()).apply();
               } catch (Throwable t) {}
+            }
+
+            static void setCall(boolean on) {
+              inCall = on;
+              final ListenService s = inst;
+              if (s == null) return;
+              s.main.post(new Runnable() {
+                public void run() {
+                  if (inCall) {
+                    s.main.removeCallbacks(s.startRunnable);
+                    s.killRec();
+                    s.unmuteAll();
+                  } else {
+                    s.scheduleRestart(1500);
+                  }
+                }
+              });
             }
 
             static void beforeSpeak() {
@@ -724,6 +898,7 @@ jobs:
                 }
                 SharedPreferences p = Speaker.prefs(this);
                 if ("off".equals(p.getString("readNotif", "on"))) return;
+                if (ListenService.inCall) return;
                 if (Speaker.pending.get() >= 2) return;
                 Speaker.speak(this, "বস, " + line, null);
               } catch (Throwable z) {}
@@ -747,7 +922,10 @@ jobs:
               try {
                 if (!TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(i.getAction())) return;
                 String st = i.getStringExtra(TelephonyManager.EXTRA_STATE);
+                if (TelephonyManager.EXTRA_STATE_IDLE.equals(st)) { ListenService.setCall(false); return; }
+                if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(st)) { ListenService.setCall(true); return; }
                 if (!TelephonyManager.EXTRA_STATE_RINGING.equals(st)) return;
+                ListenService.setCall(true);
                 if ("off".equals(Speaker.prefs(c).getString("callAnn", "on"))) return;
                 String num = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
                 long now = System.currentTimeMillis();
@@ -838,6 +1016,7 @@ jobs:
                 o.put("perms", all);
                 String en = Settings.Secure.getString(act.getContentResolver(), "enabled_notification_listeners");
                 o.put("notifAccess", en != null && en.contains(act.getPackageName()));
+                o.put("overlay", Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(act));
                 o.put("running", ListenService.running);
                 return o.toString();
               } catch (Exception e) { return "{}"; }
@@ -858,6 +1037,23 @@ jobs:
 
             @JavascriptInterface public void stopListening() {
               act.stopService(new Intent(act, ListenService.class));
+            }
+
+            @JavascriptInterface public void speak(String t) { Speaker.speak(act, t, null); }
+
+            @JavascriptInterface public void run(final String text) {
+              final Activity a = act;
+              new Thread(new Runnable() {
+                public void run() {
+                  String reply;
+                  try { reply = Commands.handle(a, text); }
+                  catch (Throwable t) { reply = "বস, একটা সমস্যা হয়েছে।"; }
+                  if (reply != null) {
+                    push(text, reply);
+                    Speaker.speak(a, reply, null);
+                  }
+                }
+              }).start();
             }
 
             @JavascriptInterface public void sync(String json) {
@@ -909,6 +1105,16 @@ jobs:
               });
             }
 
+            @JavascriptInterface public void openOverlay() {
+              act.runOnUiThread(new Runnable() {
+                public void run() {
+                  try {
+                    act.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + act.getPackageName())));
+                  } catch (Throwable t) {}
+                }
+              });
+            }
+
             @JavascriptInterface public void openBattery() {
               act.runOnUiThread(new Runnable() {
                 public void run() {
@@ -928,7 +1134,7 @@ jobs:
           s = open(p, encoding='utf-8').read()
           perms = ['RECORD_AUDIO', 'READ_CONTACTS', 'CALL_PHONE', 'READ_PHONE_STATE', 'READ_CALL_LOG',
                    'READ_SMS', 'POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE',
-                   'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'MODIFY_AUDIO_SETTINGS', 'WAKE_LOCK']
+                   'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'MODIFY_AUDIO_SETTINGS', 'WAKE_LOCK', 'SYSTEM_ALERT_WINDOW']
           add = ''
           for x in perms:
               n = 'android.permission.' + x
@@ -938,6 +1144,7 @@ jobs:
               '    <queries>\n'
               '        <intent><action android:name="android.speech.RecognitionService" /></intent>\n'
               '        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>\n'
+              '        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>\n'
               '    </queries>\n')
           comp = (
               '        <service android:name="com.habibi.ai.ListenService" android:exported="false" android:foregroundServiceType="microphone" />\n'
