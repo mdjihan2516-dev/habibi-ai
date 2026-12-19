@@ -20,11 +20,939 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Keep same signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: habibi-debug-keystore-v1
+
       - name: Install dependencies
         run: npm install
 
       - name: Add Android platform
         run: if [ ! -d android ]; then npx cap add android; fi
+
+      - name: Add Habibi native code
+        run: |
+          set -e
+          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 24/' android/variables.gradle
+          D=android/app/src/main/java/com/habibi/ai
+          mkdir -p $D
+
+          cat > $D/MainActivity.java <<'JAVA_EOF'
+          package com.habibi.ai;
+
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import com.getcapacitor.BridgeActivity;
+          import java.lang.ref.WeakReference;
+
+          public class MainActivity extends BridgeActivity {
+            @Override public void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              try {
+                WebView w = getBridge().getWebView();
+                HabibiBridge.WV = new WeakReference<WebView>(w);
+                w.addJavascriptInterface(new HabibiBridge(this), "HabibiNative");
+              } catch (Throwable t) {}
+            }
+          }
+          JAVA_EOF
+
+          cat > $D/Speaker.java <<'JAVA_EOF'
+          package com.habibi.ai;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.media.AudioAttributes;
+          import android.media.AudioFormat;
+          import android.media.AudioManager;
+          import android.media.AudioTrack;
+          import android.os.Bundle;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.util.Base64;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.Locale;
+          import java.util.concurrent.CountDownLatch;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.TimeUnit;
+          import java.util.concurrent.atomic.AtomicInteger;
+
+          public class Speaker {
+            public static volatile boolean speaking = false;
+            public static final AtomicInteger pending = new AtomicInteger(0);
+            private static final ExecutorService EX = Executors.newSingleThreadExecutor();
+            private static TextToSpeech tts;
+            private static volatile boolean ttsReady = false;
+
+            public static SharedPreferences prefs(Context c) {
+              return c.getApplicationContext().getSharedPreferences("habibi", Context.MODE_PRIVATE);
+            }
+
+            public static void speak(final Context ctx, final String text, final Runnable done) {
+              final Context c = ctx.getApplicationContext();
+              pending.incrementAndGet();
+              EX.execute(new Runnable() {
+                public void run() {
+                  speaking = true;
+                  try { ListenService.beforeSpeak(); } catch (Throwable t) {}
+                  try {
+                    String clean = fix(text);
+                    SharedPreferences p = prefs(c);
+                    String key = p.getString("apikey", "");
+                    boolean ok = false;
+                    if (key.length() > 0 && !"off".equals(p.getString("gv", "on"))) {
+                      try { ok = geminiSpeak(clean, key, p); } catch (Throwable t) { ok = false; }
+                    }
+                    if (!ok) { try { deviceSpeak(c, clean); } catch (Throwable t) {} }
+                  } catch (Throwable t) {}
+                  speaking = false;
+                  pending.decrementAndGet();
+                  try { ListenService.afterSpeak(); } catch (Throwable t) {}
+                  if (done != null) { try { done.run(); } catch (Throwable t) {} }
+                }
+              });
+            }
+
+            static String fix(String t) {
+              t = t.replaceAll("(^|[\\s,।!?.])বস(?=$|[\\s,।!?.])", "$1বোস").replaceAll("[*_#`]", "");
+              if (t.length() > 900) t = t.substring(0, 900);
+              return t;
+            }
+
+            static String post(String u, String key, String body) throws Exception {
+              HttpURLConnection h = (HttpURLConnection) new URL(u).openConnection();
+              h.setRequestMethod("POST");
+              h.setConnectTimeout(15000);
+              h.setReadTimeout(45000);
+              h.setRequestProperty("content-type", "application/json");
+              h.setRequestProperty("x-goog-api-key", key);
+              h.setDoOutput(true);
+              OutputStream o = h.getOutputStream();
+              o.write(body.getBytes("UTF-8"));
+              o.close();
+              InputStream in = h.getResponseCode() >= 400 ? h.getErrorStream() : h.getInputStream();
+              ByteArrayOutputStream b = new ByteArrayOutputStream();
+              byte[] buf = new byte[8192];
+              int n;
+              while (in != null && (n = in.read(buf)) > 0) b.write(buf, 0, n);
+              return b.toString("UTF-8");
+            }
+
+            static boolean geminiSpeak(String text, String key, SharedPreferences p) throws Exception {
+              String model = p.getString("ttsModel", "");
+              if (model.length() == 0) model = "gemini-3.1-flash-tts-preview";
+              String voice = p.getString("gvoice", "");
+              if (voice.length() == 0) voice = "Achernar";
+              JSONObject body = new JSONObject();
+              JSONArray parts = new JSONArray().put(new JSONObject().put("text",
+                  "Say in a soft, sweet, gentle and polite young woman's voice, with clear natural pronunciation: " + text));
+              body.put("contents", new JSONArray().put(new JSONObject().put("parts", parts)));
+              JSONObject gen = new JSONObject();
+              gen.put("responseModalities", new JSONArray().put("AUDIO"));
+              gen.put("speechConfig", new JSONObject().put("voiceConfig",
+                  new JSONObject().put("prebuiltVoiceConfig", new JSONObject().put("voiceName", voice))));
+              body.put("generationConfig", gen);
+              String resp = post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", key, body.toString());
+              JSONObject d = new JSONObject(resp);
+              if (d.has("error")) return false;
+              JSONObject inl = d.getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                  .getJSONArray("parts").getJSONObject(0).getJSONObject("inlineData");
+              byte[] pcm = Base64.decode(inl.getString("data"), Base64.DEFAULT);
+              int rate = 24000;
+              java.util.regex.Matcher m = java.util.regex.Pattern.compile("rate=(\\d+)").matcher(inl.optString("mimeType", ""));
+              if (m.find()) rate = Integer.parseInt(m.group(1));
+              play(pcm, rate);
+              return true;
+            }
+
+            static void play(byte[] pcm, int rate) throws Exception {
+              AudioTrack at = new AudioTrack(
+                  new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+                  new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                      .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+                  pcm.length, AudioTrack.MODE_STATIC, AudioManager.AUDIO_SESSION_ID_GENERATE);
+              at.write(pcm, 0, pcm.length);
+              at.play();
+              long ms = (long) (pcm.length / 2.0 / rate * 1000) + 400;
+              Thread.sleep(ms);
+              try { at.stop(); } catch (Throwable t) {}
+              at.release();
+            }
+
+            static void deviceSpeak(final Context c, String text) throws Exception {
+              if (tts == null) {
+                final CountDownLatch init = new CountDownLatch(1);
+                tts = new TextToSpeech(c, new TextToSpeech.OnInitListener() {
+                  public void onInit(int s) { ttsReady = (s == TextToSpeech.SUCCESS); init.countDown(); }
+                });
+                init.await(4, TimeUnit.SECONDS);
+              }
+              if (!ttsReady || tts == null) return;
+              boolean bn = text.matches("(?s).*[\\u0980-\\u09FF].*");
+              tts.setLanguage(bn ? new Locale("bn", "BD") : Locale.US);
+              tts.setPitch(1.3f);
+              tts.setSpeechRate(0.95f);
+              final CountDownLatch fin = new CountDownLatch(1);
+              tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                public void onStart(String id) {}
+                public void onDone(String id) { fin.countDown(); }
+                public void onError(String id) { fin.countDown(); }
+              });
+              tts.speak(text, TextToSpeech.QUEUE_FLUSH, new Bundle(), "hb" + System.nanoTime());
+              fin.await(40, TimeUnit.SECONDS);
+            }
+          }
+          JAVA_EOF
+
+          cat > $D/Commands.java <<'JAVA_EOF'
+          package com.habibi.ai;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.ContactsContract;
+          import android.telecom.TelecomManager;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.util.ArrayList;
+          import java.util.Date;
+          import java.util.Locale;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class Commands {
+            static final int CI = Pattern.CASE_INSENSITIVE;
+            static final ArrayList<String[]> HIST = new ArrayList<String[]>();
+
+            static boolean has(String re, String s) {
+              return Pattern.compile(re, CI).matcher(s).find();
+            }
+
+            public static String handle(Context c, String text) throws Exception {
+              Matcher rm = Pattern.compile("^(মনে রাখো|মনে রেখো|remember)[\\s,:]*(.+)", CI | Pattern.DOTALL).matcher(text.trim());
+              if (rm.find()) { addInstr(c, rm.group(2)); return "ঠিক আছে বস, মনে রাখলাম।"; }
+              if (has("(নোটিফিকেশন|notification|মেসেজ|ম্যাসেজ|message|sms|এসএমএস)", text)
+                  && has("(পড়|read|শোন|বলো|দেখাও|এসেছে)", text)) return readMessages(c);
+              if (has("(ফোন|কল|call)", text)) {
+                if (callByName(c, text)) return null;
+              }
+              return chat(c, text);
+            }
+
+            static void addInstr(Context c, String s) {
+              try {
+                SharedPreferences p = Speaker.prefs(c);
+                JSONArray a = new JSONArray(p.getString("instr", "[]"));
+                a.put(s);
+                p.edit().putString("instr", a.toString()).apply();
+              } catch (Throwable t) {}
+            }
+
+            static boolean callByName(final Context c, String text) {
+              String low = text.toLowerCase(Locale.ROOT);
+              String bestName = null, bestNum = null;
+              int bestLen = 0;
+              Cursor cu = null;
+              try {
+                cu = c.getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER},
+                    null, null, null);
+                while (cu != null && cu.moveToNext()) {
+                  String n = cu.getString(0), t = cu.getString(1);
+                  if (n == null || t == null) continue;
+                  String nl = n.toLowerCase(Locale.ROOT).trim();
+                  if (nl.length() >= 2 && low.contains(nl) && nl.length() > bestLen) {
+                    bestLen = nl.length(); bestName = n; bestNum = t;
+                  }
+                }
+              } catch (SecurityException e) {
+                Speaker.speak(c, "বস, কন্টাক্ট পড়ার অনুমতি দাও।", null);
+                return true;
+              } catch (Throwable t) {
+              } finally {
+                if (cu != null) cu.close();
+              }
+              if (bestName == null) return false;
+              final String num = bestNum;
+              HabibiBridge.push(text, bestName + " কে ফোন করছি");
+              Speaker.speak(c, "ঠিক আছে বস, " + bestName + " কে ফোন করছি।", new Runnable() {
+                public void run() { placeCall(c, num); }
+              });
+              return true;
+            }
+
+            static void placeCall(Context c, String num) {
+              try {
+                TelecomManager tm = (TelecomManager) c.getSystemService(Context.TELECOM_SERVICE);
+                tm.placeCall(Uri.fromParts("tel", num, null), new Bundle());
+              } catch (Throwable t) {
+                try {
+                  Intent i = new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", num, null));
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  c.startActivity(i);
+                } catch (Throwable z) {}
+              }
+            }
+
+            static String lookupName(Context c, String num) {
+              if (num == null || num.length() == 0) return null;
+              Cursor cu = null;
+              try {
+                Uri u = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(num));
+                cu = c.getContentResolver().query(u, new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null);
+                if (cu != null && cu.moveToFirst()) return cu.getString(0);
+              } catch (Throwable t) {
+              } finally {
+                if (cu != null) cu.close();
+              }
+              return null;
+            }
+
+            static String readMessages(Context c) {
+              StringBuilder sb = new StringBuilder();
+              ArrayList<String> n = NotifService.recent(true);
+              if (n.isEmpty()) sb.append("বস, নতুন কোনো নোটিফিকেশন নেই। ");
+              else {
+                sb.append("বস, ").append(n.size()).append("টা নোটিফিকেশন আছে। ");
+                for (String s : n) sb.append(s).append("। ");
+              }
+              Cursor cu = null;
+              try {
+                cu = c.getContentResolver().query(Uri.parse("content://sms/inbox"),
+                    new String[]{"address", "body"}, null, null, "date DESC LIMIT 3");
+                if (cu != null && cu.getCount() > 0) {
+                  sb.append("আর সর্বশেষ এসএমএস। ");
+                  while (cu.moveToNext()) {
+                    String ad = cu.getString(0), bd = cu.getString(1);
+                    String nm = lookupName(c, ad);
+                    if (nm == null) nm = ad;
+                    if (bd != null && bd.length() > 160) bd = bd.substring(0, 160);
+                    sb.append(nm).append(" লিখেছে: ").append(bd).append("। ");
+                  }
+                }
+              } catch (Throwable t) {
+              } finally {
+                if (cu != null) cu.close();
+              }
+              String s = sb.toString();
+              if (s.length() > 850) s = s.substring(0, 850);
+              return s;
+            }
+
+            static String system(SharedPreferences p) {
+              String now = new java.text.SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", Locale.US).format(new Date());
+              StringBuilder sc = new StringBuilder();
+              try {
+                JSONArray a = new JSONArray(p.getString("sched", "[]"));
+                for (int i = 0; i < a.length(); i++) {
+                  Object o = a.get(i);
+                  if (o instanceof JSONObject) {
+                    JSONObject j = (JSONObject) o;
+                    long at = j.optLong("at", 0);
+                    sc.append(j.optString("t", ""));
+                    if (at > 0) sc.append(" (").append(new java.text.SimpleDateFormat("d MMM HH:mm", Locale.US).format(new Date(at))).append(")");
+                  } else sc.append(String.valueOf(o));
+                  sc.append("; ");
+                }
+              } catch (Throwable t) {}
+              return "You are Habibi, the personal voice assistant of your owner. Always call him বস (write it in Bangla script). "
+                  + "Speak like a warm, sweet, soft-spoken, polite young woman with a gentle playful side. Mix Bangla and English the way he does and match his language. "
+                  + "Think and react like a caring human: notice his mood, remember what he told you, joke back when he jokes, and lead him honestly toward what is good for him. "
+                  + "Keep replies short (1-3 sentences) since they are spoken aloud. Do not use markdown, emojis or lists. "
+                  + "Current date and time: " + now + ". "
+                  + "His saved instructions and memories: " + p.getString("instr", "[]") + ". "
+                  + "His schedule: " + sc + ".";
+            }
+
+            static void popLast() {
+              synchronized (HIST) { if (HIST.size() > 0) HIST.remove(HIST.size() - 1); }
+            }
+
+            static String chat(Context c, String text) throws Exception {
+              SharedPreferences p = Speaker.prefs(c);
+              String key = p.getString("apikey", "");
+              if (key.length() == 0) return "বস, আমার AI ব্রেইনের key নেই। অ্যাপের Settings-এ বসাও।";
+              String model = p.getString("model", "");
+              if (!model.startsWith("gemini")) model = "gemini-3.5-flash-lite";
+              synchronized (HIST) {
+                HIST.add(new String[]{"user", text});
+                while (HIST.size() > 12) HIST.remove(0);
+                while (HIST.size() > 0 && !"user".equals(HIST.get(0)[0])) HIST.remove(0);
+              }
+              JSONObject body = new JSONObject();
+              body.put("system_instruction", new JSONObject().put("parts",
+                  new JSONArray().put(new JSONObject().put("text", system(p)))));
+              JSONArray cs = new JSONArray();
+              synchronized (HIST) {
+                for (String[] h : HIST)
+                  cs.put(new JSONObject().put("role", h[0]).put("parts",
+                      new JSONArray().put(new JSONObject().put("text", h[1]))));
+              }
+              body.put("contents", cs);
+              body.put("generationConfig", new JSONObject().put("maxOutputTokens", 800));
+              String r = Speaker.post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", key, body.toString());
+              JSONObject d = new JSONObject(r);
+              if (d.has("error")) {
+                popLast();
+                String m = d.getJSONObject("error").optString("message", "error");
+                if (m.length() > 90) m = m.substring(0, 90);
+                return "বস, সমস্যা হয়েছে: " + m;
+              }
+              String out = "";
+              JSONArray cand = d.optJSONArray("candidates");
+              if (cand != null && cand.length() > 0) {
+                JSONObject ct = cand.getJSONObject(0).optJSONObject("content");
+                if (ct != null) {
+                  JSONArray ps = ct.optJSONArray("parts");
+                  if (ps != null) for (int i = 0; i < ps.length(); i++) out += ps.getJSONObject(i).optString("text", "");
+                }
+              }
+              if (out.length() == 0) { popLast(); return "বস, উত্তর আসেনি, আবার বলো।"; }
+              synchronized (HIST) { HIST.add(new String[]{"model", out}); }
+              return out;
+            }
+          }
+          JAVA_EOF
+
+          cat > $D/ListenService.java <<'JAVA_EOF'
+          package com.habibi.ai;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.ServiceInfo;
+          import android.media.AudioManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.speech.RecognitionListener;
+          import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.util.ArrayList;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class ListenService extends Service {
+            static volatile ListenService inst;
+            static volatile boolean running = false;
+            static volatile long ignoreUntil = 0;
+            static final Pattern WAKE = Pattern.compile("(হাবিবি|হাবিবী|হাবীবি|হাবিব|habibi|habibie|habibe)", Pattern.CASE_INSENSITIVE);
+
+            final Handler main = new Handler(Looper.getMainLooper());
+            SpeechRecognizer sr;
+            boolean wantListen = false;
+            long armedUntil = 0;
+            AudioManager am;
+            PowerManager.WakeLock wl;
+
+            final Runnable startRunnable = new Runnable() { public void run() { startRec(); } };
+            final Runnable remindRunnable = new Runnable() {
+              public void run() { checkReminders(); main.postDelayed(this, 20000); }
+            };
+
+            @Override public IBinder onBind(Intent i) { return null; }
+
+            @Override public void onCreate() {
+              super.onCreate();
+              inst = this;
+              running = true;
+              am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+              try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "habibi:listen");
+                wl.acquire();
+              } catch (Throwable t) {}
+              startFg();
+              main.postDelayed(remindRunnable, 20000);
+            }
+
+            @Override public int onStartCommand(Intent i, int f, int id) {
+              if (i != null && "stop".equals(i.getAction())) { stopSelf(); return START_NOT_STICKY; }
+              if (!wantListen) { wantListen = true; main.post(startRunnable); }
+              return START_STICKY;
+            }
+
+            @Override public void onDestroy() {
+              wantListen = false;
+              running = false;
+              inst = null;
+              main.removeCallbacksAndMessages(null);
+              killRec();
+              unmuteAll();
+              try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable t) {}
+              super.onDestroy();
+            }
+
+            void startFg() {
+              try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (Build.VERSION.SDK_INT >= 26) {
+                  nm.createNotificationChannel(new NotificationChannel("habibi", "Habibi listening", NotificationManager.IMPORTANCE_LOW));
+                }
+                PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+                PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, ListenService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+                Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, "habibi") : new Notification.Builder(this);
+                b.setContentTitle("Habibi শুনছে").setContentText("\"হে হাবিবি\" বলো")
+                    .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(open)
+                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop).setOngoing(true);
+                if (Build.VERSION.SDK_INT >= 30) startForeground(1, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                else startForeground(1, b.build());
+              } catch (Throwable t) {}
+            }
+
+            void muteBeep() {
+              try {
+                if ("off".equals(Speaker.prefs(this).getString("muteMusic", "on"))) return;
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+              } catch (Throwable t) {}
+            }
+
+            void unmuteAll() {
+              try { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0); } catch (Throwable t) {}
+            }
+
+            void killRec() {
+              if (sr != null) {
+                try { sr.cancel(); } catch (Throwable t) {}
+                try { sr.destroy(); } catch (Throwable t) {}
+                sr = null;
+              }
+            }
+
+            void scheduleRestart(long ms) {
+              main.removeCallbacks(startRunnable);
+              if (wantListen) main.postDelayed(startRunnable, ms);
+            }
+
+            void startRec() {
+              if (!wantListen || Speaker.speaking) return;
+              long wait = ignoreUntil - System.currentTimeMillis();
+              if (wait > 0) { scheduleRestart(wait + 100); return; }
+              try {
+                killRec();
+                if (!SpeechRecognizer.isRecognitionAvailable(this)) { scheduleRestart(5000); return; }
+                sr = SpeechRecognizer.createSpeechRecognizer(this);
+                sr.setRecognitionListener(listener);
+                Intent in = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                in.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                in.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
+                in.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+                in.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+                in.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+                muteBeep();
+                sr.startListening(in);
+              } catch (Throwable t) { scheduleRestart(1500); }
+            }
+
+            final RecognitionListener listener = new RecognitionListener() {
+              public void onReadyForSpeech(Bundle b) {}
+              public void onBeginningOfSpeech() {}
+              public void onRmsChanged(float v) {}
+              public void onBufferReceived(byte[] b) {}
+              public void onEndOfSpeech() {}
+              public void onPartialResults(Bundle b) {}
+              public void onEvent(int t, Bundle b) {}
+              public void onError(int e) {
+                if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { wantListen = false; stopSelf(); return; }
+                scheduleRestart(e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1200 : 250);
+              }
+              public void onResults(Bundle b) {
+                ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                boolean skip = Speaker.speaking || System.currentTimeMillis() < ignoreUntil;
+                if (l != null && l.size() > 0 && !skip) onHeard(l);
+                scheduleRestart(250);
+              }
+            };
+
+            void onHeard(ArrayList<String> l) {
+              String hit = null;
+              for (String s : l) { if (WAKE.matcher(s).find()) { hit = s; break; } }
+              if (hit != null) {
+                Matcher m = WAKE.matcher(hit);
+                m.find();
+                String cmd = hit.substring(m.end()).replaceFirst("^[\\s,।!?.]+", "").trim();
+                if (cmd.length() > 1) runCommand(cmd);
+                else {
+                  armedUntil = System.currentTimeMillis() + 12000;
+                  Speaker.speak(this, "জি বস?", null);
+                }
+              } else if (System.currentTimeMillis() < armedUntil) {
+                armedUntil = 0;
+                runCommand(l.get(0));
+              }
+            }
+
+            void runCommand(final String cmd) {
+              final Context c = this;
+              new Thread(new Runnable() {
+                public void run() {
+                  String reply;
+                  try { reply = Commands.handle(c, cmd); }
+                  catch (Throwable t) { reply = "বস, একটা সমস্যা হয়েছে।"; }
+                  if (reply != null) {
+                    HabibiBridge.push(cmd, reply);
+                    Speaker.speak(c, reply, null);
+                  }
+                }
+              }).start();
+            }
+
+            void checkReminders() {
+              try {
+                SharedPreferences p = Speaker.prefs(this);
+                JSONArray a = new JSONArray(p.getString("sched", "[]"));
+                boolean ch = false;
+                long now = System.currentTimeMillis();
+                for (int i = 0; i < a.length(); i++) {
+                  JSONObject o = a.optJSONObject(i);
+                  if (o == null) continue;
+                  long at = o.optLong("at", 0);
+                  if (at > 0 && !o.optBoolean("done", false) && at <= now) {
+                    o.put("done", true);
+                    ch = true;
+                    Speaker.speak(this, "বস, রিমাইন্ডার। " + o.optString("t", ""), null);
+                  }
+                }
+                if (ch) p.edit().putString("sched", a.toString()).apply();
+              } catch (Throwable t) {}
+            }
+
+            static void beforeSpeak() {
+              final ListenService s = inst;
+              if (s == null) return;
+              s.main.post(new Runnable() {
+                public void run() {
+                  s.main.removeCallbacks(s.startRunnable);
+                  s.killRec();
+                  s.unmuteAll();
+                }
+              });
+              try { Thread.sleep(250); } catch (Throwable t) {}
+            }
+
+            static void afterSpeak() {
+              ListenService s = inst;
+              if (s != null) s.scheduleRestart(600);
+            }
+
+            static void pauseFor(final int ms) {
+              ignoreUntil = System.currentTimeMillis() + ms;
+              final ListenService s = inst;
+              if (s == null) return;
+              s.main.post(new Runnable() {
+                public void run() {
+                  s.main.removeCallbacks(s.startRunnable);
+                  s.killRec();
+                  s.unmuteAll();
+                  s.scheduleRestart(ms + 150);
+                }
+              });
+            }
+          }
+          JAVA_EOF
+
+          cat > $D/NotifService.java <<'JAVA_EOF'
+          package com.habibi.ai;
+
+          import android.app.Notification;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.service.notification.NotificationListenerService;
+          import android.service.notification.StatusBarNotification;
+          import java.util.ArrayList;
+
+          public class NotifService extends NotificationListenerService {
+            static final ArrayList<String> LAST = new ArrayList<String>();
+
+            static ArrayList<String> recent(boolean clear) {
+              synchronized (LAST) {
+                ArrayList<String> r = new ArrayList<String>(LAST);
+                if (clear) LAST.clear();
+                return r;
+              }
+            }
+
+            @Override public void onNotificationPosted(StatusBarNotification sbn) {
+              try {
+                String pkg = sbn.getPackageName();
+                if (pkg.equals(getPackageName()) || pkg.equals("android") || pkg.equals("com.android.systemui")) return;
+                Notification n = sbn.getNotification();
+                if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+                if (sbn.isOngoing()) return;
+                String cat = n.category;
+                if (Notification.CATEGORY_CALL.equals(cat) || Notification.CATEGORY_TRANSPORT.equals(cat)
+                    || Notification.CATEGORY_PROGRESS.equals(cat) || Notification.CATEGORY_SERVICE.equals(cat)
+                    || Notification.CATEGORY_SYSTEM.equals(cat) || Notification.CATEGORY_ALARM.equals(cat)) return;
+                Bundle e = n.extras;
+                CharSequence t = e.getCharSequence(Notification.EXTRA_TITLE);
+                CharSequence x = e.getCharSequence(Notification.EXTRA_TEXT);
+                if (t == null && x == null) return;
+                String app = pkg;
+                try {
+                  PackageManager pm = getPackageManager();
+                  app = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+                } catch (Throwable z) {}
+                String line = app + ": " + (t != null ? t : "") + (x != null ? " — " + x : "");
+                if (line.length() > 220) line = line.substring(0, 220);
+                synchronized (LAST) {
+                  LAST.add(line);
+                  while (LAST.size() > 8) LAST.remove(0);
+                }
+                SharedPreferences p = Speaker.prefs(this);
+                if ("off".equals(p.getString("readNotif", "on"))) return;
+                if (Speaker.pending.get() >= 2) return;
+                Speaker.speak(this, "বস, " + line, null);
+              } catch (Throwable z) {}
+            }
+          }
+          JAVA_EOF
+
+          cat > $D/CallReceiver.java <<'JAVA_EOF'
+          package com.habibi.ai;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.telephony.TelephonyManager;
+
+          public class CallReceiver extends BroadcastReceiver {
+            static volatile long last = 0;
+            static volatile String bestNum = "";
+
+            @Override public void onReceive(final Context c, Intent i) {
+              try {
+                if (!TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(i.getAction())) return;
+                String st = i.getStringExtra(TelephonyManager.EXTRA_STATE);
+                if (!TelephonyManager.EXTRA_STATE_RINGING.equals(st)) return;
+                if ("off".equals(Speaker.prefs(c).getString("callAnn", "on"))) return;
+                String num = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
+                long now = System.currentTimeMillis();
+                if (now - last < 8000) {
+                  if (num != null && num.length() > 0) bestNum = num;
+                  return;
+                }
+                last = now;
+                bestNum = (num == null) ? "" : num;
+                final Context app = c.getApplicationContext();
+                new Thread(new Runnable() {
+                  public void run() {
+                    try { Thread.sleep(1200); } catch (Throwable t) {}
+                    String n = bestNum;
+                    String name = Commands.lookupName(app, n);
+                    String msg;
+                    if (name != null) msg = "বস, " + name + " আপনাকে ফোন করছে। ফোনটা ধরো।";
+                    else if (n != null && n.length() > 0) msg = "বস, " + n.replaceAll("(.)", "$1 ") + " নাম্বার থেকে ফোন আসছে। ফোনটা ধরো।";
+                    else msg = "বস, কেউ ফোন করছে। ফোনটা ধরো।";
+                    Speaker.speak(app, msg, null);
+                  }
+                }).start();
+              } catch (Throwable t) {}
+            }
+          }
+          JAVA_EOF
+
+          cat > $D/HabibiBridge.java <<'JAVA_EOF'
+          package com.habibi.ai;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.ContactsContract;
+          import android.provider.Settings;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.lang.ref.WeakReference;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.HashSet;
+
+          public class HabibiBridge {
+            static WeakReference<WebView> WV;
+            final Activity act;
+
+            public HabibiBridge(Activity a) { act = a; }
+
+            static void push(final String u, final String r) {
+              final WebView w = (WV == null) ? null : WV.get();
+              if (w == null) return;
+              w.post(new Runnable() {
+                public void run() {
+                  try {
+                    w.evaluateJavascript("window.habibiNativeEvent&&window.habibiNativeEvent(" + JSONObject.quote(u) + "," + JSONObject.quote(r) + ")", null);
+                  } catch (Throwable t) {}
+                }
+              });
+            }
+
+            static String[] perms() {
+              ArrayList<String> l = new ArrayList<String>(Arrays.asList(
+                  Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE,
+                  Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_SMS));
+              if (Build.VERSION.SDK_INT >= 33) l.add(Manifest.permission.POST_NOTIFICATIONS);
+              return l.toArray(new String[0]);
+            }
+
+            boolean granted(String p) {
+              return ContextCompat.checkSelfPermission(act, p) == PackageManager.PERMISSION_GRANTED;
+            }
+
+            @JavascriptInterface public String status() {
+              try {
+                JSONObject o = new JSONObject();
+                o.put("mic", granted(Manifest.permission.RECORD_AUDIO));
+                boolean all = true;
+                for (String p : perms()) if (!granted(p)) all = false;
+                o.put("perms", all);
+                String en = Settings.Secure.getString(act.getContentResolver(), "enabled_notification_listeners");
+                o.put("notifAccess", en != null && en.contains(act.getPackageName()));
+                o.put("running", ListenService.running);
+                return o.toString();
+              } catch (Exception e) { return "{}"; }
+            }
+
+            @JavascriptInterface public void requestPerms() {
+              act.runOnUiThread(new Runnable() {
+                public void run() { ActivityCompat.requestPermissions(act, perms(), 77); }
+              });
+            }
+
+            @JavascriptInterface public boolean startListening() {
+              if (!granted(Manifest.permission.RECORD_AUDIO)) return false;
+              Intent i = new Intent(act, ListenService.class);
+              if (Build.VERSION.SDK_INT >= 26) act.startForegroundService(i); else act.startService(i);
+              return true;
+            }
+
+            @JavascriptInterface public void stopListening() {
+              act.stopService(new Intent(act, ListenService.class));
+            }
+
+            @JavascriptInterface public void sync(String json) {
+              try {
+                JSONObject o = new JSONObject(json);
+                SharedPreferences.Editor e = Speaker.prefs(act).edit();
+                String[] ks = {"apikey", "model", "ttsModel", "gvoice", "gv", "readNotif", "callAnn", "muteMusic"};
+                for (String k : ks) if (o.has(k)) e.putString(k, o.optString(k, ""));
+                if (o.has("instr")) e.putString("instr", o.getJSONArray("instr").toString());
+                if (o.has("sched")) e.putString("sched", o.getJSONArray("sched").toString());
+                e.apply();
+              } catch (Exception ex) {}
+            }
+
+            @JavascriptInterface public String getSched() { return Speaker.prefs(act).getString("sched", "[]"); }
+            @JavascriptInterface public String getInstr() { return Speaker.prefs(act).getString("instr", "[]"); }
+            @JavascriptInterface public void ignore(int ms) { ListenService.pauseFor(ms); }
+
+            @JavascriptInterface public String importContacts() {
+              if (!granted(Manifest.permission.READ_CONTACTS)) { requestPerms(); return "[]"; }
+              JSONArray out = new JSONArray();
+              HashSet<String> seen = new HashSet<String>();
+              Cursor c = null;
+              try {
+                c = act.getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER},
+                    null, null, null);
+                while (c != null && c.moveToNext()) {
+                  String n = c.getString(0), t = c.getString(1);
+                  if (t == null) continue;
+                  String key = t.replaceAll("[^0-9+]", "");
+                  if (key.length() == 0 || !seen.add(key)) continue;
+                  out.put(new JSONObject().put("n", n == null ? t : n).put("tel", t));
+                }
+              } catch (Exception e) {
+              } finally {
+                if (c != null) c.close();
+              }
+              return out.toString();
+            }
+
+            @JavascriptInterface public void callNumber(String tel) { Commands.placeCall(act, tel); }
+
+            @JavascriptInterface public void openNotifAccess() {
+              act.runOnUiThread(new Runnable() {
+                public void run() {
+                  try { act.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); } catch (Throwable t) {}
+                }
+              });
+            }
+
+            @JavascriptInterface public void openBattery() {
+              act.runOnUiThread(new Runnable() {
+                public void run() {
+                  try {
+                    act.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + act.getPackageName())));
+                  } catch (Throwable t) {
+                    try { act.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (Throwable z) {}
+                  }
+                }
+              });
+            }
+          }
+          JAVA_EOF
+
+          python3 - <<'PY_EOF'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          perms = ['RECORD_AUDIO', 'READ_CONTACTS', 'CALL_PHONE', 'READ_PHONE_STATE', 'READ_CALL_LOG',
+                   'READ_SMS', 'POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE',
+                   'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'MODIFY_AUDIO_SETTINGS', 'WAKE_LOCK']
+          add = ''
+          for x in perms:
+              n = 'android.permission.' + x
+              if n not in s:
+                  add += '    <uses-permission android:name="%s" />\n' % n
+          queries = (
+              '    <queries>\n'
+              '        <intent><action android:name="android.speech.RecognitionService" /></intent>\n'
+              '        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>\n'
+              '    </queries>\n')
+          comp = (
+              '        <service android:name="com.habibi.ai.ListenService" android:exported="false" android:foregroundServiceType="microphone" />\n'
+              '        <service android:name="com.habibi.ai.NotifService" android:exported="true" android:label="Habibi" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">\n'
+              '            <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>\n'
+              '        </service>\n'
+              '        <receiver android:name="com.habibi.ai.CallReceiver" android:exported="true">\n'
+              '            <intent-filter><action android:name="android.intent.action.PHONE_STATE" /></intent-filter>\n'
+              '        </receiver>\n')
+          if 'com.habibi.ai.ListenService' not in s:
+              s = s.replace('<application', add + queries + '    <application', 1)
+              s = s.replace('</application>', comp + '    </application>', 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          print(s)
+          PY_EOF
 
       - name: Sync
         run: npx cap sync android
@@ -33,7 +961,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
