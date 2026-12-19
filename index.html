@@ -21,7 +21,7 @@ html,body{height:100%;background:#0a1a3f;color:#fff;font-family:sans-serif;overf
 @keyframes vib{0%,100%{filter:brightness(1)}50%{filter:brightness(1.18)}}
 .star{position:absolute;width:5px;height:5px;background:#fff;border-radius:50%;opacity:.8;animation:rise 4s linear infinite}
 @keyframes rise{from{transform:translateY(40px);opacity:0}30%{opacity:.9}to{transform:translateY(-200px);opacity:0}}
-#reply{min-height:60px;max-height:25vh;overflow-y:auto;max-width:92%;text-align:center;font-size:15px;opacity:.95;padding:0 10px}
+#reply{min-height:60px;max-height:25vh;overflow-y:auto;max-width:92%;text-align:center;font-size:15px;opacity:.95;padding:0 10px;white-space:pre-wrap}
 #vstat{font-size:11px;opacity:.55;min-height:14px;text-align:center;padding:0 10px}
 #bar{display:flex;gap:8px;width:100%;padding:8px 14px 28px}
 #txt{flex:1;min-width:0;padding:12px;border-radius:20px;border:1px solid #4a6bd6;background:#0d2257;color:#fff}
@@ -87,6 +87,17 @@ summary{padding:12px;background:#17337a;border-radius:8px;font-weight:bold}
   <div id="sett" class="page">
     <button class="saveBtn" id="backBtn">&larr; Back</button>
 
+    <details id="phoneSec" style="display:none" open>
+      <summary>Phone (APK) — আগে এটা করো</summary>
+      <div id="pStat" class="item"></div>
+      <button class="saveBtn" id="pPerm">১. Permissions দাও</button>
+      <button class="saveBtn" id="pNotif">২. Notification access</button>
+      <button class="saveBtn" id="pBatt">৩. Battery limit বন্ধ</button>
+      <label class="lbl"><input type="checkbox" id="c_readNotif"> নোটিফিকেশন ও মেসেজ পড়ে শোনাও</label>
+      <label class="lbl"><input type="checkbox" id="c_callAnn"> ইনকামিং কলের নাম বলো</label>
+      <label class="lbl"><input type="checkbox" id="c_muteMusic"> শোনার সময় beep বন্ধ (মিউজিক সাউন্ডও বন্ধ থাকে)</label>
+    </details>
+
     <details open>
       <summary>AI Brain (Gemini key)</summary>
       <input class="f" id="keyBox" type="password" placeholder="Gemini API key">
@@ -95,7 +106,7 @@ summary{padding:12px;background:#17337a;border-radius:8px;font-weight:bold}
       <div id="setMsg" class="item" style="display:none"></div>
     </details>
 
-    <details open>
+    <details>
       <summary>Voice</summary>
       <label class="lbl"><input type="checkbox" id="gvOn"> Gemini মেয়েলি কণ্ঠ (ভালো)</label>
       <select class="f" id="gvoiceSel">
@@ -164,6 +175,54 @@ var DEFAULT_MODEL='gemini-3.5-flash-lite';
 var DEFAULT_TTS='gemini-3.1-flash-tts-preview';
 var muteUntil=0;
 
+/* ---------- native (APK) bridge ---------- */
+function nat(){return window.HabibiNative||null}
+function natStatus(){
+ var n=nat();if(!n)return {};
+ try{return JSON.parse(n.status())}catch(e){return {}}
+}
+function syncNative(){
+ var n=nat();if(!n)return;
+ try{
+  n.sync(JSON.stringify({
+   apikey:localStorage.getItem('apikey')||'',
+   model:localStorage.getItem('model')||'',
+   ttsModel:localStorage.getItem('ttsModel')||'',
+   gvoice:localStorage.getItem('gvoice')||'Achernar',
+   gv:localStorage.getItem('gv')||'on',
+   readNotif:localStorage.getItem('readNotif')||'on',
+   callAnn:localStorage.getItem('callAnn')||'on',
+   muteMusic:localStorage.getItem('muteMusic')||'on',
+   instr:load('instr'),sched:load('sched')}));
+ }catch(e){}
+}
+function pullNative(){
+ var n=nat();if(!n)return;
+ try{
+  if(natStatus().running){
+   var s=n.getSched(),i=n.getInstr();
+   if(s)localStorage.setItem('sched',s);
+   if(i)localStorage.setItem('instr',i);
+   render();
+  }
+ }catch(e){}
+}
+function ignoreNative(ms){var n=nat();if(n){try{n.ignore(ms)}catch(e){}}}
+function phoneStatus(){
+ if(!nat())return;
+ var s=natStatus();
+ $('pStat').textContent='মাইক '+(s.mic?'✓':'✗')+' | পারমিশন '+(s.perms?'✓':'✗')+' | Notification access '+(s.notifAccess?'✓':'✗')+' | শুনছে '+(s.running?'✓':'✗');
+}
+function initNative(){
+ if(!nat())return;
+ $('phoneSec').style.display='block';
+ syncNative();pullNative();phoneStatus();
+}
+setTimeout(initNative,400);
+setTimeout(initNative,2000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden){pullNative();phoneStatus()}});
+window.habibiNativeEvent=function(u,r){replyEl.textContent='🎤 '+u+'\n'+r};
+
 for(var i=0;i<14;i++){var s=document.createElement('div');s.className='star';
  s.style.left=(10+Math.random()*80)+'%';s.style.top=(40+Math.random()*50)+'%';
  s.style.animationDelay=(Math.random()*4)+'s';$('stage').appendChild(s);}
@@ -180,7 +239,7 @@ $('backBtn').onclick=function(){showPage('dash')};
 
 /* ---------- storage ---------- */
 function load(k){try{var v=JSON.parse(localStorage.getItem(k));return Array.isArray(v)?v:[]}catch(e){return []}}
-function store(k,a){localStorage.setItem(k,JSON.stringify(a))}
+function store(k,a){localStorage.setItem(k,JSON.stringify(a));syncNative()}
 function itemText(key,t){
  if(typeof t==='string')return t;
  if(key==='sched')return t.t+(t.at?' ⏰ '+new Date(t.at).toLocaleString():'')+(t.at&&t.done?' ✓':'');
@@ -211,6 +270,10 @@ function render(){
  $('gvOn').checked=localStorage.getItem('gv')!=='off';
  $('gvoiceSel').value=localStorage.getItem('gvoice')||'Achernar';
  $('ttsModel').value=localStorage.getItem('ttsModel')||DEFAULT_TTS;
+ $('c_readNotif').checked=localStorage.getItem('readNotif')!=='off';
+ $('c_callAnn').checked=localStorage.getItem('callAnn')!=='off';
+ $('c_muteMusic').checked=localStorage.getItem('muteMusic')!=='off';
+ phoneStatus();
 }
 $('saveInstr').onclick=function(){
  var v=$('instrBox').value.trim();if(!v)return;
@@ -226,8 +289,17 @@ $('saveSet').onclick=function(){
  localStorage.setItem('apikey',$('keyBox').value.trim());
  var m=$('modelBox').value.trim();
  localStorage.setItem('model',(m.indexOf('gemini')===0)?m:DEFAULT_MODEL);
+ syncNative();
  var box=$('setMsg');box.style.display='flex';box.textContent='Saved ✓';
 };
+
+/* phone settings */
+$('pPerm').onclick=function(){var n=nat();if(n){n.requestPerms();setTimeout(phoneStatus,3000)}};
+$('pNotif').onclick=function(){var n=nat();if(n)n.openNotifAccess()};
+$('pBatt').onclick=function(){var n=nat();if(n)n.openBattery()};
+['readNotif','callAnn','muteMusic'].forEach(function(k){
+ $('c_'+k).onchange=function(){localStorage.setItem(k,this.checked?'on':'off');syncNative()};
+});
 
 /* ---------- voice out ---------- */
 function setVstat(t){$('vstat').textContent=t||''}
@@ -243,9 +315,9 @@ if(window.speechSynthesis){speechSynthesis.onvoiceschanged=fillVoices;fillVoices
 $('voiceSel').onchange=function(){localStorage.setItem('voiceName',this.value)};
 $('pitchR').oninput=function(){localStorage.setItem('pitch',this.value)};
 $('rateR').oninput=function(){localStorage.setItem('rate',this.value)};
-$('gvOn').onchange=function(){localStorage.setItem('gv',this.checked?'on':'off')};
-$('gvoiceSel').onchange=function(){localStorage.setItem('gvoice',this.value)};
-$('ttsModel').onchange=function(){localStorage.setItem('ttsModel',this.value.trim()||DEFAULT_TTS)};
+$('gvOn').onchange=function(){localStorage.setItem('gv',this.checked?'on':'off');syncNative()};
+$('gvoiceSel').onchange=function(){localStorage.setItem('gvoice',this.value);syncNative()};
+$('ttsModel').onchange=function(){localStorage.setItem('ttsModel',this.value.trim()||DEFAULT_TTS);syncNative()};
 $('testVoice').onclick=function(){speak('জি বস, আমি হাবিবি। আপনি কেমন আছেন?')};
 
 function fixText(t){
@@ -259,7 +331,7 @@ function stopSpeech(){
  if(ttsAudio){try{ttsAudio.pause()}catch(e){}ttsAudio=null}
  ttsPlaying=false;avatar.classList.remove('speaking');
 }
-function endSpeak(){ttsPlaying=false;avatar.classList.remove('speaking');muteUntil=Date.now()+900}
+function endSpeak(){ttsPlaying=false;avatar.classList.remove('speaking');muteUntil=Date.now()+900;ignoreNative(900)}
 
 function pcmToWav(b64,mime){
  var rate=24000,mm=/rate=(\d+)/.exec(mime||'');if(mm)rate=parseInt(mm[1],10);
@@ -308,6 +380,7 @@ function browserSpeak(text){
 }
 async function speak(text){
  stopSpeech();
+ ignoreNative(12000);
  var id=speakId;
  text=fixText(text).slice(0,700);
  muteUntil=Date.now()+60000;
@@ -385,7 +458,11 @@ function callNow(c){
  var a=document.createElement('a');a.href='tel:'+tel;a.textContent='📞 '+c.n+' কে ফোন দাও';a.style.color='#9fc0ff';
  replyEl.appendChild(a);
  speak('ঠিক আছে বস, '+c.n+' কে ফোন লাগাচ্ছি।');
- setTimeout(function(){location.href='tel:'+tel},2500);
+ setTimeout(function(){
+  var n=nat();
+  if(n){try{n.callNumber(tel)}catch(e){}}
+  else location.href='tel:'+tel;
+ },2500);
 }
 
 async function handle(text){
@@ -414,7 +491,13 @@ var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 var wake={on:false,rec:null,armedUntil:0};
 var WAKE_RE=/(হাবিবি|হাবিবী|হাবীবি|হাবিব|habibi|habibie|habibe)/i;
 
+function refreshListenUI(){
+ if(nat())$('listenBtn').classList.toggle('on',!!natStatus().running);
+}
+setInterval(refreshListenUI,2000);
+
 $('micBtn').onclick=function(){
+ if(nat()){$('listenBtn').click();return}
  if(!SR){replyEl.textContent='এই ব্রাউজারে মাইক নেই। Chrome ব্যবহার করো।';return}
  if(wake.on){replyEl.textContent='আমি শুনছি বস। "হে হাবিবি" বলে কথা বলো।';return}
  var rec=new SR();rec.lang='bn-BD';
@@ -468,7 +551,29 @@ function stopWake(){
  try{wake.rec&&wake.rec.stop()}catch(e){}
  replyEl.textContent='শোনা বন্ধ করলাম।';
 }
-$('listenBtn').onclick=function(){wake.on?stopWake():startWake()};
+$('listenBtn').onclick=function(){
+ var n=nat();
+ if(n){
+  var st=natStatus();
+  if(st.running){
+   n.stopListening();
+   replyEl.textContent='শোনা বন্ধ করলাম।';
+   setTimeout(refreshListenUI,600);
+   return;
+  }
+  if(!st.mic){
+   n.requestPerms();
+   replyEl.textContent='অনুমতি দাও, তারপর 🎧 আবার চাপো।';
+   return;
+  }
+  syncNative();
+  n.startListening();
+  replyEl.textContent='আমি শুনছি বস। "হে হাবিবি" বলো। অ্যাপ বন্ধ করলেও শুনব।';
+  setTimeout(refreshListenUI,900);
+  return;
+ }
+ wake.on?stopWake():startWake();
+};
 
 /* ---------- reminders ---------- */
 function notify(msg){
@@ -477,6 +582,7 @@ function notify(msg){
  speak('বস, রিমাইন্ডার। '+msg);
 }
 setInterval(function(){
+ if(nat()&&natStatus().running)return;
  var a=load('sched'),ch=false,now=Date.now();
  a.forEach(function(x){
   if(x&&typeof x==='object'&&x.at&&!x.done&&x.at<=now){x.done=true;ch=true;notify(x.t)}
@@ -487,20 +593,36 @@ setInterval(function(){
 /* ---------- contacts ---------- */
 $('impContacts').onclick=async function(){
  var m=$('conMsg');m.style.display='flex';
+ var n=nat();
+ if(n){
+  try{
+   var arr=JSON.parse(n.importContacts());
+   if(!arr.length){m.textContent='অনুমতি দিয়ে আবার চাপো (বা ফোনে কন্টাক্ট নেই)।';return}
+   var a=load('contacts'),seen={};
+   a.forEach(function(c){seen[String(c.tel).replace(/[^\d+]/g,'')]=1});
+   var added=0;
+   arr.forEach(function(c){
+    var k=String(c.tel).replace(/[^\d+]/g,'');
+    if(k&&!seen[k]){seen[k]=1;a.push({n:c.n,tel:c.tel});added++}
+   });
+   store('contacts',a);render();m.textContent='Imported '+added;
+  }catch(e){m.textContent='Error: '+e.message}
+  return;
+ }
  if(!('contacts' in navigator)||!navigator.contacts.select){
   m.textContent='এই ব্রাউজারে Contact Picker নেই (Android Chrome-এ কাজ করে)।';return}
  try{
   var list=await navigator.contacts.select(['name','tel'],{multiple:true});
-  var a=load('contacts');
-  list.forEach(function(c){if(c.tel&&c.tel[0])a.push({n:(c.name&&c.name[0])||c.tel[0],tel:c.tel[0]})});
-  store('contacts',a);render();m.textContent='Imported '+list.length;
+  var b=load('contacts');
+  list.forEach(function(c){if(c.tel&&c.tel[0])b.push({n:(c.name&&c.name[0])||c.tel[0],tel:c.tel[0]})});
+  store('contacts',b);render();m.textContent='Imported '+list.length;
  }catch(e){m.textContent='Error: '+e.message}
 };
 
 /* ---------- backup ---------- */
 $('expBtn').onclick=function(){
  var o={};
- ['instr','sched','contacts','plugins','model','voiceName','pitch','rate','gv','gvoice','ttsModel'].forEach(function(k){
+ ['instr','sched','contacts','plugins','model','voiceName','pitch','rate','gv','gvoice','ttsModel','readNotif','callAnn','muteMusic'].forEach(function(k){
   var v=localStorage.getItem(k);if(v!==null)o[k]=v});
  var b=new Blob([JSON.stringify(o,null,1)],{type:'application/json'});
  var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='habibi-backup.json';
@@ -514,7 +636,7 @@ $('impFile').onchange=function(){
   try{
    var o=JSON.parse(r.result);
    Object.keys(o).forEach(function(k){if(k!=='apikey')localStorage.setItem(k,o[k])});
-   render();m.textContent='Restored ✓';
+   render();syncNative();m.textContent='Restored ✓';
   }catch(e){m.textContent='Error: '+e.message}
  };
  r.readAsText(f);
