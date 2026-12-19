@@ -221,7 +221,7 @@ jobs:
                 public void onError(String id) { fin.countDown(); }
               });
               tts.speak(text, TextToSpeech.QUEUE_FLUSH, new Bundle(), "hb" + System.nanoTime());
-              fin.await(40, TimeUnit.SECONDS);
+              fin.await(15, TimeUnit.SECONDS);
             }
           }
           JAVA_EOF
@@ -527,6 +527,7 @@ jobs:
           import android.app.NotificationManager;
           import android.app.PendingIntent;
           import android.app.Service;
+          import android.content.ComponentName;
           import android.content.Context;
           import android.content.Intent;
           import android.content.SharedPreferences;
@@ -554,13 +555,20 @@ jobs:
             static volatile long ignoreUntil = 0;
             static final Pattern WAKE = Pattern.compile("(হাবিবি|হাবিবী|হাবীবি|হাবিব|habibi|habibie|habibe)", Pattern.CASE_INSENSITIVE);
             static final Pattern STOP = Pattern.compile("(বন্ধ করো|বন্ধ কর|ঘুমাও|ঘুমিয়ে পড়ো|থামো|চুপ করো|চুপ কর|stop listening|go to sleep|sleep now|goodbye|bye bye|বাই বাই|আর শুনতে হবে না)", Pattern.CASE_INSENSITIVE);
+            static final ComponentName GOOGLE = new ComponentName("com.google.android.googlequicksearchbox",
+                "com.google.android.voicesearch.serviceapi.GoogleRecognitionService");
 
             final Handler main = new Handler(Looper.getMainLooper());
             SpeechRecognizer sr;
             boolean wantListen = false;
             boolean active = false;
             boolean muted = false;
+            boolean forceDefault = false;
+            boolean readyShown = false;
+            boolean noSvcShown = false;
+            String recKind = "default";
             int errStreak = 0;
+            int noMatchCount = 0;
             AudioManager am;
             PowerManager.WakeLock wl;
 
@@ -601,6 +609,14 @@ jobs:
               unmuteAll();
               try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable t) {}
               super.onDestroy();
+            }
+
+            void dbg(String s) {
+              try { HabibiBridge.push("🔧", s); } catch (Throwable t) {}
+            }
+
+            boolean googleInstalled() {
+              try { getPackageManager().getServiceInfo(GOOGLE, 0); return true; } catch (Throwable t) { return false; }
             }
 
             Notification buildNotif(String text) {
@@ -676,8 +692,23 @@ jobs:
               if (wait > 0) { scheduleRestart(wait + 100); return; }
               try {
                 killRec();
-                if (!SpeechRecognizer.isRecognitionAvailable(this)) { scheduleRestart(8000); return; }
-                sr = SpeechRecognizer.createSpeechRecognizer(this);
+                boolean g = googleInstalled();
+                boolean dflt = SpeechRecognizer.isRecognitionAvailable(this);
+                if (!g && !dflt) {
+                  if (!noSvcShown) {
+                    noSvcShown = true;
+                    dbg("এই ফোনে স্পিচ সার্ভিস পাওয়া যাচ্ছে না। Play Store থেকে Google অ্যাপ ও Speech Services by Google ইনস্টল বা আপডেট করো।");
+                  }
+                  scheduleRestart(8000);
+                  return;
+                }
+                if (g && (!forceDefault || !dflt)) {
+                  sr = SpeechRecognizer.createSpeechRecognizer(this, GOOGLE);
+                  recKind = "Google";
+                } else {
+                  sr = SpeechRecognizer.createSpeechRecognizer(this);
+                  recKind = "default";
+                }
                 sr.setRecognitionListener(listener);
                 Intent in = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                 in.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
@@ -685,15 +716,19 @@ jobs:
                 in.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
                 in.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
                 in.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
-                in.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100);
-                in.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900);
                 muteBeep();
                 sr.startListening(in);
-              } catch (Throwable t) { errStreak++; scheduleRestart(2000); }
+              } catch (Throwable t) {
+                errStreak++;
+                dbg("মাইক চালু করতে সমস্যা: " + t.getClass().getSimpleName());
+                scheduleRestart(2000);
+              }
             }
 
             final RecognitionListener listener = new RecognitionListener() {
-              public void onReadyForSpeech(Bundle b) {}
+              public void onReadyForSpeech(Bundle b) {
+                if (!readyShown) { readyShown = true; dbg("মাইক চালু ✓ (" + recKind + ")। এখন বলো: হে হাবিবি"); }
+              }
               public void onBeginningOfSpeech() {}
               public void onRmsChanged(float v) {}
               public void onBufferReceived(byte[] b) {}
@@ -701,29 +736,40 @@ jobs:
               public void onPartialResults(Bundle b) {}
               public void onEvent(int t, Bundle b) {}
               public void onError(int e) {
-                if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { wantListen = false; stopSelf(); return; }
+                if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                  dbg("মাইকের অনুমতি নেই (কোড 9)");
+                  wantListen = false; stopSelf(); return;
+                }
                 if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                   errStreak = 0;
+                  noMatchCount++;
+                  if (noMatchCount % 15 == 0) dbg("শুনছি, কিন্তু কিছু ধরা পড়েনি (" + noMatchCount + ", " + recKind + ")");
                   scheduleRestart(300);
                   return;
                 }
                 errStreak++;
+                dbg("শোনার এরর কোড " + e + " (" + recKind + ")");
+                if (errStreak == 4 || errStreak == 8) forceDefault = !forceDefault;
                 if (errStreak > 12) {
                   wantListen = false;
-                  Speaker.speak(ListenService.this, "বস, বারবার সমস্যা হচ্ছে, তাই শোনা বন্ধ করলাম।", null);
+                  dbg("বারবার এরর (কোড " + e + "), তাই শোনা বন্ধ করলাম।");
                   stopSelf();
                   return;
                 }
                 long d;
                 if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) d = 1500 + Math.min(errStreak, 10) * 500L;
-                else d = Math.min(15000L, 500L * (1 << Math.min(errStreak, 5)));
+                else d = Math.min(8000L, 500L * (1 << Math.min(errStreak, 4)));
                 scheduleRestart(d);
               }
               public void onResults(Bundle b) {
                 errStreak = 0;
+                noMatchCount = 0;
                 ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 boolean skip = Speaker.speaking || inCall || System.currentTimeMillis() < ignoreUntil;
-                if (l != null && l.size() > 0 && !skip) onHeard(l);
+                if (l != null && l.size() > 0) {
+                  dbg("শুনেছি: " + l.get(0) + (skip ? " [এড়িয়ে গেলাম]" : ""));
+                  if (!skip) onHeard(l);
+                }
                 scheduleRestart(300);
               }
             };
@@ -899,7 +945,7 @@ jobs:
                 SharedPreferences p = Speaker.prefs(this);
                 if ("off".equals(p.getString("readNotif", "on"))) return;
                 if (ListenService.inCall) return;
-                if (Speaker.pending.get() >= 2) return;
+                if (Speaker.pending.get() >= 1) return;
                 Speaker.speak(this, "বস, " + line, null);
               } catch (Throwable z) {}
             }
@@ -1142,6 +1188,7 @@ jobs:
                   add += '    <uses-permission android:name="%s" />\n' % n
           queries = (
               '    <queries>\n'
+              '        <package android:name="com.google.android.googlequicksearchbox" />\n'
               '        <intent><action android:name="android.speech.RecognitionService" /></intent>\n'
               '        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>\n'
               '        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>\n'
